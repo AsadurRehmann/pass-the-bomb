@@ -3,6 +3,8 @@ import QRCode from 'qrcode';
 import { CREAM, INK, MUSTARD, RED } from './art.ts';
 import { Explosion, Winner } from './endings.tsx';
 import { forgetHostRoom, useGame, type Seen } from './net.ts';
+import { copyText } from './copy.ts';
+import { joinLink } from './route.ts';
 import { Stats, statsSize } from './Stats.tsx';
 import { useTicking } from './sound.ts';
 import { aliveCount, Bomb, Fit, letters, nameOf, Reconnecting, reducedMotion, useMood, useSize } from './parts.tsx';
@@ -44,14 +46,13 @@ function AfterBlast({ state }: { state: Seen }) {
 const phoneOrigin = () => (['localhost', '127.0.0.1'].includes(location.hostname) && __LAN_ADDRESS__ ? `${location.protocol}//${__LAN_ADDRESS__}:${location.port}` : location.origin);
 
 function Lobby({ state, onStart }: { state: Seen; onStart: () => void }) {
-  const origin = phoneOrigin();
+  const link = joinLink(phoneOrigin(), state.roomId);
   const qr = useMemo(() => {
-    const { modules } = QRCode.create(`${origin}/#${state.roomId}`, { errorCorrectionLevel: 'M' });
+    const { modules } = QRCode.create(link, { errorCorrectionLevel: 'M' });
     let d = '';
     for (let y = 0; y < modules.size; y++) for (let x = 0; x < modules.size; x++) if (modules.get(y, x)) d += `M${x} ${y}h1v1h-1z`;
     return { d, box: `-3 -3 ${modules.size + 6} ${modules.size + 6}` };
-  }, [origin, state.roomId]);
-  const address = origin.replace(/^https?:\/\//, '');
+  }, [link]);
   const here = state.players.filter(p => p.connected).length;
   return (
     <main className="lobby">
@@ -60,7 +61,12 @@ function Lobby({ state, onStart }: { state: Seen; onStart: () => void }) {
       <Bomb mood={0} pose="point" className="hero" />
       <div className="join">
         <svg className="qr" viewBox={qr.box} shapeRendering="crispEdges" role="img" aria-label="QR code to join"><path d={qr.d} fill={INK} /></svg>
-        <p className="how">Scan to clock in,<br />or use this code at<br /><span className="address">{address.split('.').map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}<span>{i > 0 && '.'}{part}</span></Fragment>)}</span><b className="shout code">{state.roomId}</b></p>
+        <div className="how">
+          <p>Scan to clock in,<br />or use this code</p>
+          <b className="shout code">{state.roomId}</b>
+          <Copy code={state.roomId} link={link} />
+          <p className="address">{link.replace(/^https?:\/\//, '').split('.').map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}<span>{i > 0 && '.'}{part}</span></Fragment>)}</p>
+        </div>
       </div>
       <section className="shift">
         <h2 className="shout">{here ? `${here} on shift` : 'Nobody yet'}</h2>
@@ -69,6 +75,38 @@ function Lobby({ state, onStart }: { state: Seen; onStart: () => void }) {
         <button className="press" disabled={here < 2} onClick={onStart}>{here < 2 ? 'Needs two' : 'Light the fuse'}</button>
       </section>
     </main>
+  );
+}
+
+// Two buttons that copy. If the browser refuses, show the text already selected,
+// so it can still be copied by hand.
+function Copy({ code, link }: { code: string; link: string }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const [byHand, setByHand] = useState<string | null>(null);
+  const timer = useRef(0);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const copy = async (text: string) => {
+    const ok = await copyText(text);
+    clearTimeout(timer.current);
+    setCopied(ok ? text : null);
+    setByHand(ok ? null : text);
+    if (ok) timer.current = window.setTimeout(() => setCopied(null), 2000);
+  };
+  const button = (label: string, text: string) => (
+    <button className={`press ${copied === text ? 'copied' : ''}`} onClick={() => void copy(text)}><span className="face">{label}</span>{copied === text && <span className="done">Copied!</span>}</button>
+  );
+  return (
+    <>
+      <div className="copy">{button('Copy code', code)}{button('Copy link', link)}</div>
+      <span className="unseen" role="status">{copied && 'Copied'}</span>
+      {byHand && (
+        <div className="by-hand" role="dialog" aria-label="Copy by hand">
+          <p>Your browser blocked copying. Press and hold, or press Ctrl+C.</p>
+          <input readOnly value={byHand} aria-label="Text to copy" ref={box => box?.select()} onFocus={e => e.target.select()} />
+          <button className="press" onClick={() => setByHand(null)}>Close</button>
+        </div>
+      )}
+    </>
   );
 }
 

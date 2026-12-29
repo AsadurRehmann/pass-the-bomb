@@ -83,18 +83,17 @@ export function createService(outside: Outside) {
     if (room) await send(connId, game.toSnapshot(room, outside.now()));
   }
 
-  // Put this connection in a seat, then send its old connection away.
+  // Put this connection in a seat, then send its old connection away. The rule
+  // checks the secret, so nothing may be stored about this connection before it
+  // says yes: other messages can arrive in between and would trust that seat.
   async function sit(connId: string, seat: Seat, rule: (room: Room) => Result, hello: (room: Room) => ServerMessage) {
     let oldConnId: string | null = null;
-    await store.setSeat(connId, seat);
     const result = await update(seat.roomId, room => {
       oldConnId = seat.playerId === null ? room.hostConnId : room.players.find(p => p.id === seat.playerId)?.connId ?? null;
       return rule(room);
     });
-    if (!result.ok) {
-      await store.deleteSeat(connId);
-      return fail(connId, result.code);
-    }
+    if (!result.ok) return fail(connId, result.code);
+    await store.setSeat(connId, seat);
     if (oldConnId && oldConnId !== connId) {
       await store.deleteSeat(oldConnId);
       await send(oldConnId, { type: 'replaced' });
@@ -155,20 +154,21 @@ export function createService(outside: Outside) {
     if (message.type === 'host' || message.type === 'join' || message.type === 'rejoin') {
       const { roomId, playerId } = seat;
       const room = await store.getRoom(roomId);
-      const me = room?.players.find(p => p.id === playerId);
-      if (room && playerId === null) await send(connId, { type: 'hosting', roomId, secret: room.hostSecret });
+      const me = room?.players.find(p => p.id === playerId && p.connId === connId);
+      if (room && playerId === null && room.hostConnId === connId) await send(connId, { type: 'hosting', roomId, secret: room.hostSecret });
       if (me) await send(connId, { type: 'joined', roomId, playerId: me.id, secret: me.secret });
       if (room) await send(connId, game.toSnapshot(room, outside.now()));
       return;
     }
 
     if (message.type === 'start' && seat.playerId === null) {
-      const result = await updateAndTell(seat.roomId, room => game.start(room, world()));
+      const result = await updateAndTell(seat.roomId, room => (room.hostConnId === connId ? game.start(room, world()) : { ok: false, code: 'ignored' }));
       if (!result.ok) await fail(connId, result.code);
     }
     if (message.type === 'pass' && seat.playerId !== null) {
       const { playerId } = seat;
-      const result = await updateAndTell(seat.roomId, room => game.pass(room, playerId, message, world()));
+      const result = await updateAndTell(seat.roomId, room =>
+        room.players.some(p => p.id === playerId && p.connId === connId) ? game.pass(room, playerId, message, world()) : { ok: false, code: 'ignored' });
       if (!result.ok) await sendState(connId, seat.roomId); // lost a race: show them what is true now
     }
   }

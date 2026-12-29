@@ -6,6 +6,6 @@ await startWsServer({ port: 8787 });
 const vite = await createServer({ root: 'web' });
 await vite.listen();
 const { local = [], network = [] } = vite.resolvedUrls ?? {};
-console.log(`\n  Projector:  ${local[0]}#host`);
-for (const url of network) console.log(`  Phones:     ${url}`);
+console.log(`\n  This computer:  ${local[0]}`);
+for (const url of network) console.log(`  Phones:         ${url}`);
 console.log('');

@@ -18,6 +18,13 @@ const task = kind => ({ task: { kind, seed: 42 } });
 
 // at: freeze the animations this many ms in. Otherwise wait for them to end.
 const scenes = {
+  'home': {},
+  'host-lobby-copied': { state: snap('lobby', people(12)), click: 'Copy link', wait: 300 },
+  'host-lobby-blocked': { state: snap('lobby', people(12)), click: 'Copy link', blocked: true, wait: 300 },
+  'phone-join-typed': { me: null, hash: 'join' },
+  'phone-wrong-code': { me: null, refuse: 'no-room' },
+  'phone-full': { me: null, refuse: 'full' },
+  'phone-started': { me: null, refuse: 'started' },
   'host-lobby': { state: snap('lobby', people(40)) },
   'host-lobby-stats': { state: snap('lobby', people(12)), stats: true },
   'host-start': { state: live(40, 0, null, { move: 'start', elapsedMs: 0 }) },
@@ -72,6 +79,7 @@ async function shoot(name, scene, size) {
     ws.onMessage(raw => {
       const m = JSON.parse(raw), say = o => ws.send(JSON.stringify(o));
       if (m.type === 'ping') return setTimeout(() => say({ type: 'pong' }), 40);
+      if (m.type === 'join' && scene.refuse) return say({ type: 'error', code: scene.refuse });
       if (m.type === 'host') say({ type: 'hosting', roomId: 'KTMW', secret: 's' });
       if (m.type === 'rejoin') say({ type: 'joined', roomId: 'KTMW', playerId: m.playerId, secret: 's' });
       if (scene.state) say(scene.state);
@@ -85,12 +93,16 @@ async function shoot(name, scene, size) {
     const hold = () => { for (const a of document.getAnimations()) { a.pause(); a.currentTime = at; } requestAnimationFrame(hold); };
     hold();
   }, scene.at);
-  await page.goto(`${url}/#${host ? 'host' : 'KTMW'}`);
+  if (scene.blocked) await page.addInitScript(() => { Object.defineProperty(navigator, 'clipboard', { value: undefined }); document.execCommand = () => false; });
+  else if (scene.click) await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} } }));
+  await page.goto(`${url}/#${scene.hash ?? (name === 'home' ? '' : host ? 'host' : 'KTMW')}`);
   await page.waitForSelector('main');
   await page.evaluate(() => document.fonts.ready);
   if (scene.stats && await page.isVisible('.stats button')) await page.click('.stats button');
   if (scene.solve) await page.locator('.agree button').click();
-  await page.waitForTimeout(scene.at !== undefined ? 700 : scene.drop ? 2800 : 1700);
+  if (scene.refuse) { await page.fill('input >> nth=1', 'Bartholomew'); await page.click('.press'); await page.waitForSelector('.error'); }
+  if (scene.click) { await page.waitForTimeout(1500); await page.click(`text=${scene.click}`); }
+  await page.waitForTimeout(scene.wait ?? (scene.at !== undefined ? 700 : scene.drop ? 2800 : 1700));
   const faults = await page.evaluate(settled => {
     const found = [];
     if (settled && document.documentElement.scrollWidth > innerWidth) found.push('OVERFLOW sideways');
@@ -107,7 +119,7 @@ async function shoot(name, scene, size) {
 }
 
 const jobs = Object.entries(scenes).filter(([n]) => n.includes(process.argv[2] ?? '')).flatMap(([name, scene]) =>
-  (name.startsWith('host') ? ['projector', 'phone'] : ['phone', 'small', ...(process.env.WIDE ? ['projector'] : [])]).map(size => () => shoot(name, scene, size)));
+  (name === 'home' ? ['projector', 'phone', 'small'] : name.startsWith('host') ? ['projector', 'phone'] : ['phone', 'small', ...(process.env.WIDE ? ['projector'] : [])]).map(size => () => shoot(name, scene, size)));
 await Promise.all(Array.from({ length: 6 }, async () => { for (let job; (job = jobs.shift());) await job(); }));
 
 // Contact sheets, so everything can be looked at together.

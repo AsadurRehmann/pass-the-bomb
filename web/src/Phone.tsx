@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { NAME_MAX } from '../../shared/constants.ts';
+import { MAX_PLAYERS, NAME_MAX } from '../../shared/constants.ts';
 import type { ErrorCode } from '../../shared/messages.ts';
 import { boot } from './art.ts';
 import { Explosion, rays, Winner } from './endings.tsx';
@@ -11,17 +11,17 @@ import { TASKS } from './tasks/index.ts';
 export type Pending = { room: string; name: string };
 
 const ERRORS: Partial<Record<ErrorCode, string>> = {
-  'no-room': 'No room has that code. Check the big screen.',
+  'no-room': 'No room has that code. Check it on the big screen and try again.',
   'bad-seat': 'That seat is gone. Clock in again.',
-  started: 'This shift has already started. Watch the big screen.',
-  full: 'The factory is full. Watch the big screen.',
+  started: 'This game has already started. Watch the big screen and join the next one.',
+  full: `This room is full. It holds ${MAX_PLAYERS} players. Watch the big screen.`,
   'name-taken': 'Someone here already has that name. Try another.',
   'bad-name': `Names need 1 to ${NAME_MAX} characters.`,
 };
 
 // pending is someone who has asked to join but is not in yet. It names the room
 // because this page may still be connected to the previous one.
-export function Phone({ room, pending, onJoin }: { room: string; pending: Pending | null; onJoin: (pending: Pending | null) => void }) {
+export function Phone({ room, name, pending, onJoin }: { room: string; name: string; pending: Pending | null; onJoin: (pending: Pending | null) => void }) {
   const { state, me, error, online, replaced, send, clearError } = useGame('player', room);
   useAwake(me !== null);
   useEffect(() => {
@@ -32,7 +32,7 @@ export function Phone({ room, pending, onJoin }: { room: string; pending: Pendin
   if (!me || !state) {
     return (
       <>
-        <Join room={room} error={error && (ERRORS[error] ?? null)} onJoin={(code, name) => { clearError(); onJoin({ room: code, name }); }} />
+        <Join room={room} name={name} error={error} onJoin={(code, name) => { clearError(); onJoin({ room: code, name }); }} />
         <Reconnecting online={online} />
       </>
     );
@@ -61,9 +61,12 @@ function Playing({ state, me, send }: { state: Seen; me: string } & Pick<ReturnT
   }
 }
 
-function Join({ room, error, onJoin }: { room: string; error: string | null; onJoin: (room: string, name: string) => void }) {
+function Join({ room, name: lastName, error, onJoin }: { room: string; name: string; error: ErrorCode | null; onJoin: (room: string, name: string) => void }) {
   const [code, setCode] = useState(room);
-  const [name, setName] = useState('');
+  const [name, setName] = useState(lastName);
+  const codeBox = useRef<HTMLInputElement>(null);
+  // Put them back where the mistake is.
+  useEffect(() => { if (error === 'no-room') codeBox.current?.select(); }, [error]);
   const submit = (e: FormEvent) => { e.preventDefault(); if (code.trim() && name.trim()) onJoin(code.trim().toUpperCase(), name.trim()); };
   return (
     <main className="clock-in">
@@ -71,9 +74,9 @@ function Join({ room, error, onJoin }: { room: string; error: string | null; onJ
       <h1 className="shout cut"><span>Clock in</span></h1>
       <Bomb mood={0} pose="stand" className="hero" />
       <form onSubmit={submit}>
-        <label>Room code<input className="shout" value={code} onChange={e => setCode(e.target.value)} maxLength={4} autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} required /></label>
-        <label>Your name<input value={name} onChange={e => setName(e.target.value)} maxLength={NAME_MAX} autoComplete="off" autoCorrect="off" spellCheck={false} autoFocus={room !== ''} required /></label>
-        {error && <p className="error" role="alert">{error}</p>}
+        <label>Room code<input ref={codeBox} className="shout" value={code} onChange={e => setCode(e.target.value)} maxLength={4} autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} autoFocus={room === ''} required /></label>
+        <label>Your nickname<input value={name} onChange={e => setName(e.target.value)} maxLength={NAME_MAX} autoComplete="off" autoCorrect="off" spellCheck={false} autoFocus={room !== ''} required /></label>
+        {error && ERRORS[error] && <p className="error" role="alert">{ERRORS[error]}</p>}
         <button className="press">Clock in</button>
       </form>
     </main>

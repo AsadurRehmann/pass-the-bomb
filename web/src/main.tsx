@@ -1,26 +1,26 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Home } from './Home.tsx';
 import { Host } from './Host.tsx';
 import { Phone, type Pending } from './Phone.tsx';
+import { route } from './route.ts';
 import './poster.css';
 import './game.css';
 
-// #host is the projector. #KTMW is a phone joining room KTMW. Using the hash
-// means CloudFront needs no special routing.
-const readHash = () => location.hash.slice(1);
-
 function App() {
-  const [hash, setHash] = useState(readHash);
+  const [hash, setHash] = useState(location.hash);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [name, setName] = useState(''); // kept, so a wrong code does not cost them their nickname
   useEffect(() => {
-    const update = () => setHash(readHash());
+    const update = () => setHash(location.hash);
     addEventListener('hashchange', update);
     return () => removeEventListener('hashchange', update);
   }, []);
-  const onJoin = useCallback((next: Pending | null) => { setPending(next); if (next) location.hash = next.room; }, []);
-  if (hash === 'host') return <Host />;
-  const room = hash.toUpperCase();
-  return <Phone key={room} room={room} pending={pending} onJoin={onJoin} />;
+  const onJoin = useCallback((next: Pending | null) => { setPending(next); if (next) { setName(next.name); location.hash = next.room; } }, []);
+  const to = route(hash);
+  if (to.screen === 'home') return <Home />;
+  if (to.screen === 'host') return <Host />;
+  return <Phone key={to.room} room={to.room} name={name} pending={pending} onJoin={onJoin} />;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

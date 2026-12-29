@@ -11,11 +11,17 @@ type HostKey = { roomId: string; secret: string };
 const WS_URL = import.meta.env.VITE_WS_URL ?? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
 const HOST_KEY = 'bomb-host';
 const seatKey = (roomId: string) => `bomb-seat-${roomId}`;
-const load = <T,>(key: string): T | null => { try { return JSON.parse(localStorage.getItem(key) ?? 'null') as T | null; } catch { return null; } };
-const save = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode: play on, just no reconnect */ } };
-const forget = (key: string) => { try { localStorage.removeItem(key); } catch { /* same */ } };
+const load = <T,>(key: string, from: () => Storage = () => localStorage): T | null => { try { return JSON.parse(from().getItem(key) ?? 'null') as T | null; } catch { return null; } };
+const save = (key: string, value: unknown, to: () => Storage = () => localStorage) => { try { to().setItem(key, JSON.stringify(value)); } catch { /* private mode: play on, just no reconnect */ } };
+const forget = (key: string, from: () => Storage = () => localStorage) => { try { from().removeItem(key); } catch { /* same */ } };
 
-export const forgetHostRoom = () => forget(HOST_KEY);
+// The secret that proves this browser created the room. Each tab keeps its own,
+// so hosting a second room elsewhere cannot swap the room under a refresh. The
+// shared copy brings the room back if the tab was closed.
+const tab = () => sessionStorage;
+const loadHost = () => load<HostKey>(HOST_KEY, tab) ?? load<HostKey>(HOST_KEY);
+const saveHost = (key: HostKey) => { save(HOST_KEY, key, tab); save(HOST_KEY, key); };
+export const forgetHostRoom = () => { forget(HOST_KEY, tab); forget(HOST_KEY); };
 
 export function useGame(role: 'host' | 'player', roomId = '', pingEveryMs = 20_000) {
   const [state, setState] = useState<Seen | null>(null);
@@ -55,7 +61,7 @@ export function useGame(role: 'host' | 'player', roomId = '', pingEveryMs = 20_0
       ws.onopen = () => {
         tries = 0;
         setOnline(true);
-        if (role === 'host') return void send({ type: 'host', ...load<HostKey>(HOST_KEY) });
+        if (role === 'host') return void send({ type: 'host', ...loadHost() });
         const seat = load<Seat>(seatKey(roomId));
         if (seat) send({ type: 'rejoin', roomId, ...seat });
       };
@@ -65,7 +71,7 @@ export function useGame(role: 'host' | 'player', roomId = '', pingEveryMs = 20_0
         if (m.type === 'pong') setPingMs(Math.round(performance.now() - askedAt));
         if (m.type && m.type !== 'pong') clearInterval(resend.current);
         if (m.type === 'state') setState(old => (old && old.roomId === m.roomId && old.version > m.version ? old : { ...m, receivedAt: performance.now() }));
-        if (m.type === 'hosting') save(HOST_KEY, { roomId: m.roomId, secret: m.secret });
+        if (m.type === 'hosting') saveHost({ roomId: m.roomId, secret: m.secret });
         if (m.type === 'joined') {
           save(seatKey(m.roomId), { playerId: m.playerId, secret: m.secret });
           setMe(m.playerId);
@@ -74,7 +80,7 @@ export function useGame(role: 'host' | 'player', roomId = '', pingEveryMs = 20_0
         if (m.type === 'replaced') { stopped = true; setReplaced(true); }
         if (m.type === 'error') {
           const lostSeat = m.code === 'no-room' || m.code === 'bad-seat';
-          if (role === 'host' && lostSeat) { forget(HOST_KEY); setState(null); return void send({ type: 'host' }); }
+          if (role === 'host' && lostSeat) { forgetHostRoom(); setState(null); return void send({ type: 'host' }); }
           if (role === 'player' && lostSeat) { forget(seatKey(roomId)); setMe(null); setState(null); }
           setError(m.code);
         }

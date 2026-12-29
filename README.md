@@ -8,19 +8,18 @@ A live party game for up to 40 people in one room. Everyone scans a QR code on t
 
 | | |
 | --- | --- |
-| **Open a room (projector)** | https://bmm6x44c0l.execute-api.ap-south-1.amazonaws.com/#host |
-| **Join a game (phone)** | https://bmm6x44c0l.execute-api.ap-south-1.amazonaws.com |
+| **Play** | https://bmm6x44c0l.execute-api.ap-south-1.amazonaws.com |
 | **Source code** | https://github.com/AsadurRehmann/pass-the-bomb |
 
 ## How to play
 
-1. Open the projector link on the big screen. It shows a QR code and a room code.
-2. Players scan the code and enter a nickname. You need at least two.
+1. Open the link on the big screen and press **Host a game**. It shows a QR code, a room code and a join link.
+2. Players scan the QR code or open the join link, and enter a nickname. Or they open the same link, press **Join a game** and type the code. You need at least two.
 3. Press **Light the fuse**.
 4. If you get the bomb, do the task, then choose who gets it next. Passing does not reset the fuse.
 5. When it blows, whoever is holding it is out. The last player left wins.
 
-Keep the projector page open for the whole game. Tap or click once to turn the sound on.
+Only the browser that created the room can start the game, and refreshing it keeps the room. Keep that page open for the whole game. Tap or click once to turn the sound on.
 
 ![Joining, holding the bomb, choosing a victim, and going out](docs/phones.jpg)
 
@@ -33,7 +32,7 @@ npm install
 npm run dev
 ```
 
-This prints the projector and phone addresses. Phones must be on the same Wi-Fi. To play alone, add bots with the button in the lobby, or with `npm run bots -- ROOM 12`.
+This prints the address to open. Phones must be on the same Wi-Fi. To play alone, add bots with the button in the lobby, or with `npm run bots -- ROOM 12`.
 
 | Command | Does |
 | --- | --- |

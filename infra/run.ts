@@ -44,7 +44,7 @@ function deploy() {
   // The page itself is always checked again.
   show('s3', 'sync', 'web/dist', `s3://${SiteBucket}`, '--exclude', 'index.html', '--cache-control', 'public,max-age=31536000,immutable', '--only-show-errors');
   show('s3', 'cp', 'web/dist/index.html', `s3://${SiteBucket}/index.html`, '--cache-control', 'no-cache', '--only-show-errors');
-  console.log(`\n  Projector:  ${url}/#host\n  Phones:     ${url}\n`);
+  console.log(`\n  Play:  ${url}\n`);
 }
 
 async function destroy() {

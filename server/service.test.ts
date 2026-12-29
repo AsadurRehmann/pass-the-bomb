@@ -3,7 +3,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { ServerMessage, Snapshot } from '../shared/messages.ts';
 import { FUSE_MIN_S, MOOD_STARTS_MS } from '../shared/constants.ts';
 import { SETTINGS, type Timer } from './game.ts';
-import { createService, parse, type Store } from './service.ts';
+import { createService, parse, type Outside, type Store } from './service.ts';
 import { dynamoStore } from './aws/dynamo-store.ts';
 import { memoryStore } from './memory-store.ts';
 import { startWsServer } from './ws-server.ts';
@@ -22,13 +22,14 @@ function makeSetup(memory: Store = memoryStore(), lobbyPauseMs = 20) {
   const store = { ...memory, async getRoom(id: string) { const r = await memory.getRoom(id); await new Promise(f => setTimeout(f, 1)); return r; } };
   const saveRoom = vi.spyOn(store, 'saveRoom');
   let n = 0;
-  const service = createService({
+  const outside: Outside = {
     store, settings: SETTINGS, now: () => Date.now(), random: () => 0, newId: () => `id${++n}`,
     async schedule(t) { timers.push(t); },
     async send(c, m) { if (dead.has(c)) return false; inbox.set(c, [...(inbox.get(c) ?? []), m]); return true; },
     async close() {},
     lobbyPauseMs,
-  });
+  };
+  const service = createService(outside);
   const say = (c: string, m: object) => service.onMessage(c, JSON.stringify(m));
   const all = (c: string) => inbox.get(c) ?? [];
   const last = <T extends ServerMessage['type']>(c: string, type: T) => all(c).filter(m => m.type === type).at(-1) as Extract<ServerMessage, { type: T }>;
@@ -43,7 +44,7 @@ function makeSetup(memory: Store = memoryStore(), lobbyPauseMs = 20) {
   const sent = () => [...inbox.values()].flat().length;
   const nameOf = (id: string | null) => state().players.find(p => p.id === id)?.name;
   const idOf = (name: string) => state().players.find(p => p.name === name)!.id;
-  return { service, say, last, state, startGame, timers, dead, nameOf, idOf, saveRoom, sent };
+  return { service, outside, store, say, all, last, state, startGame, timers, dead, nameOf, idOf, saveRoom, sent };
 }
 
 // The real DynamoDB code against a small local emulator.
@@ -164,6 +165,105 @@ describe('connections', () => {
 
   it('drops messages with the wrong shape', () => {
     for (const bad of ['', 'null', '[]', '{"type":"pass"}', '{"type":"join","roomId":1,"name":"x"}', '{"type":"boom"}', 'x'.repeat(2000)]) expect(parse(bad)).toBeNull();
+  });
+});
+
+// Knowing the room code, or editing the address, must never be enough.
+describe('host access', () => {
+  async function lobby() {
+    const t = makeSetup();
+    await t.say('host', { type: 'host' });
+    const { roomId, secret } = t.last('host', 'hosting');
+    for (const name of ['Ann', 'Bob']) await t.say(name, { type: 'join', roomId, name });
+    return { t, roomId, secret };
+  }
+
+  it('gives someone who only knows the code a new room of their own', async () => {
+    const { t, roomId } = await lobby();
+    // The test setup always rolls the same code, so make sure it has to try again.
+    let n = 0;
+    const roll = vi.spyOn(t.outside, 'random').mockImplementation(() => (n++ < 4 ? 0 : 0.5));
+    await t.say('thief', { type: 'host', roomId });
+    roll.mockRestore();
+    expect(t.last('thief', 'hosting').roomId).not.toBe(roomId);
+    await t.say('thief', { type: 'start' });
+    expect(t.state().phase).toBe('lobby');
+    expect(t.last('host', 'replaced')).toBeUndefined();
+  });
+
+  it('gives nothing away for a wrong secret, even when messages overlap', async () => {
+    const { t, roomId, secret } = await lobby();
+    const wrong = { type: 'host', roomId, secret: 'guess' };
+    // No waiting between them, so some arrive while the secret is being checked.
+    await Promise.all([wrong, { type: 'start' }, wrong, { type: 'start' }, wrong].map(async (m, i) => { await new Promise(r => setTimeout(r, i / 2)); await t.say('thief', m); }));
+    expect(t.state().phase).toBe('lobby');
+    expect(t.last('thief', 'hosting')).toBeUndefined();
+    expect(JSON.stringify(t.all('thief'))).not.toContain(secret);
+    expect(t.last('thief', 'error').code).toBe('bad-seat');
+    expect(t.last('host', 'replaced')).toBeUndefined();
+  });
+
+  it('gives nothing away for a wrong player secret either', async () => {
+    const { t, roomId } = await lobby();
+    const { playerId, secret } = t.last('Ann', 'joined');
+    const wrong = { type: 'rejoin', roomId, playerId, secret: 'guess' };
+    await Promise.all([wrong, wrong, { type: 'join', roomId, name: 'Zed' }].map(m => t.say('thief', m)));
+    expect(JSON.stringify(t.all('thief'))).not.toContain(secret);
+  });
+
+  it('does not let a player become host', async () => {
+    const { t, roomId } = await lobby();
+    const { secret } = t.last('Ann', 'joined');
+    await t.say('Ann', { type: 'host', roomId, secret });
+    await t.say('Ann', { type: 'host' });
+    await t.say('Ann', { type: 'start' });
+    expect(t.last('Ann', 'hosting')).toBeUndefined();
+    expect(t.state().phase).toBe('lobby');
+  });
+
+  it('keeps the host as host after a refresh, and drops the old page', async () => {
+    const { t, roomId, secret } = await lobby();
+    await t.service.onDisconnect('host');
+    await t.say('host-2', { type: 'host', roomId, secret });
+    expect(t.last('host-2', 'hosting').roomId).toBe(roomId);
+    await t.say('host', { type: 'start' });
+    expect(t.state('host-2').phase).toBe('lobby');
+    await t.say('host-2', { type: 'start' });
+    expect(t.state('host-2').phase).toBe('live');
+  });
+
+  it('only obeys the page that holds the host seat now', async () => {
+    const { t, roomId, secret } = await lobby();
+    await t.say('host-2', { type: 'host', roomId, secret });
+    // As if deleting the old page's seat had not gone through yet.
+    await t.store.setSeat('host', { roomId, playerId: null });
+    await t.say('host', { type: 'start' });
+    expect(t.state('host-2').phase).toBe('lobby');
+  });
+});
+
+describe('why someone cannot join', () => {
+  const code = async (t: ReturnType<typeof makeSetup>, roomId: string, name = 'Zed') => { await t.say('late', { type: 'join', roomId, name }); return t.last('late', 'error')?.code; };
+
+  it('says so for a wrong code, and lets them try again', async () => {
+    const t = makeSetup();
+    await t.say('host', { type: 'host' });
+    expect(await code(t, 'QQQQ')).toBe('no-room');
+    await t.say('late', { type: 'join', roomId: t.last('host', 'hosting').roomId.toLowerCase(), name: 'Zed' });
+    expect(t.last('late', 'joined')).toBeTruthy();
+  });
+
+  it('says so for a full room', async () => {
+    const t = makeSetup();
+    await t.say('host', { type: 'host' });
+    const { roomId } = t.last('host', 'hosting');
+    for (let i = 0; i < 40; i++) await t.say(`p${i}`, { type: 'join', roomId, name: `P${i}` });
+    expect(await code(t, roomId)).toBe('full');
+  });
+
+  it('says so for a game that has started', async () => {
+    const t = makeSetup();
+    expect(await code(t, await t.startGame('Ann', 'Bob'))).toBe('started');
   });
 });
 

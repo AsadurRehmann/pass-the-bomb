@@ -1,6 +1,6 @@
 # Pass the Bomb
 
-A live party game for a university class. Players scan a QR code on the projector, enter a nickname and join a room. One phone holds the bomb. The holder finishes a tiny funny task, then picks who gets the bomb next. A hidden fuse explodes at a random time and whoever is holding is out. Last player wins.
+A live party game for a university class. One link opens a home screen: host a game or join one. Players scan a QR code on the projector, enter a nickname and join a room. One phone holds the bomb. The holder finishes a tiny funny task, then picks who gets the bomb next. A hidden fuse explodes at a random time and whoever is holding is out. Last player wins.
 
 Target: 40 players in one room, on their own phones, on campus Wi-Fi or mobile data.
 
@@ -12,7 +12,7 @@ Version 1 is only what is described here, including the sound and the host stats
 
 ## Game rules
 
-1. The host opens a room. The projector shows a QR code and a short room code.
+1. The host opens a room. The projector shows a QR code, a short room code and the join link, with buttons to copy both.
 2. Players join with a nickname. Joining closes when the host starts the game.
 3. Each round, a random living player gets the bomb and a fuse of random length is set.
 4. The holder does one random task (3 to 5 seconds), then picks a living, connected player. Passing does **not** reset the fuse.
@@ -44,9 +44,11 @@ Every task shares one small interface (`seed` in, `onDone` out), so the holding 
 
 ## Screens
 
+**Home:** two big buttons, "Host a game" and "Join a game". A join link or the QR code skips it.
+
 **Projector (host):** lobby with QR, live circle of players, bomb flying between them, explosion, winner.
 
-**Phone:** join, waiting, holding the bomb with a task, choose target, eliminated, spectating.
+**Phone:** join (with clear messages for a wrong code, a full room and a started game), waiting, holding the bomb with a task, choose target, eliminated, spectating.
 
 Both views also need a visible reconnecting state. The projector must stay readable from the back row with 40 names in the circle.
 
@@ -66,14 +68,15 @@ server/   game.ts       the rules, pure functions, no I/O
           bots.ts       pretend players, ordinary WebSocket clients
           aws/          Lambda handlers, the DynamoDB store and the site server
           simulate.ts   plays a whole game with bots against any server
-web/      React app. #host is the projector, #KTMW is a phone in room KTMW
+web/      React app. Addresses are in src/route.ts: / is home, #host the projector,
+          #join asks for a code, #KTMW is a phone joining room KTMW
 design/   the original mock screens and the screenshot scripts
 infra/    app.ts (the CDK stack) and run.ts (deploy and destroy)
 ```
 
 | Command | Does |
 | --- | --- |
-| `npm run dev` | Game server and web app. Prints the projector and phone addresses |
+| `npm run dev` | Game server and web app. Prints the addresses to open |
 | `npm run bots -- KTMW 12` | Adds 12 bots to a room (the dev lobby also has a button) |
 | `npm test` | All tests, including 40 bots playing a full game |
 | `npm run build` | Type check and build the web app |
@@ -100,6 +103,11 @@ Prefer platform features over new dependencies.
 ## Server rules (do not break these)
 
 **The server owns all game state.** Clients send intents (`join`, `start`, `pass`) and render what the server sends. A client never decides who holds the bomb, who is out or who won. Validate every incoming message.
+
+**Only the creator is host.** Creating a room returns a random secret, and only that secret gives host access. The code, the link and `#host` never do: without the right secret, `#host` opens a new room.
+- The secret is kept per tab, with a shared copy for when the tab is closed, so a refresh keeps the host and a second room elsewhere cannot swap it.
+- Never store a seat before the secret has been checked. Messages overlap, and for a moment a wrong secret used to be able to start the game.
+- `start` and `pass` also check that the sender's connection holds that seat right now.
 
 **The fuse is secret.** Never send its length, deadline or any hint to a client, including the projector. Do not log it in the browser or fake a countdown.
 
@@ -194,7 +202,7 @@ A small corner panel on the projector, closed by default: players connected, pas
 
 ### Words
 
-Short, dry and specific, in sentence case. Say what to do: "Pick your victim", not "Select a player to continue". Errors say what happened and what to do next. No exclamation marks on routine text and no "Oops!".
+Short, dry and specific, in sentence case. Say what to do: "Pick your victim", not "Select a player to continue". Errors say what happened and what to do next. No exclamation marks on routine text (the owner asked for "Copied!") and no "Oops!".
 
 ### Usability floor
 
