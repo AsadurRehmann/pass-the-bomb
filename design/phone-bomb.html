@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mock: phone holding the bomb</title>
+<link rel="stylesheet" href="poster.css">
+<style>
+  html { overflow: hidden; }
+  body { background: var(--red); height: 100dvh; --boot: var(--mustard); display: grid; grid-template: auto 1fr 41% / minmax(0, 1fr); touch-action: manipulation; user-select: none; }
+  h1 { padding: 20px 18px 0; font-size: min(21.6vw, 17vh); }
+  h1 span { display: block; }
+  .holder { position: relative; }
+  .holder .bomb { position: absolute; left: 50%; bottom: -9px; height: calc(100% + 4px); transform: translateX(-50%); }
+  .task { --boot: var(--red); position: relative; background: var(--cream); border-top: 7px solid var(--ink); }
+  .task p { position: absolute; left: 18px; bottom: calc(18px + env(safe-area-inset-bottom)); font-size: min(46px, 11.6vw); }
+  .task small { display: block; font-size: 18px; font-weight: 700; font-stretch: 88%; text-transform: none; letter-spacing: 0; word-spacing: 0; line-height: 1.2; margin-top: 6px; }
+  .run { position: absolute; right: 14px; top: 34px; width: 205px; background: none; border: 0; padding: 0; }
+  .trail { position: absolute; inset: 0; width: 100%; height: 100%; }
+  @media (min-aspect-ratio: 1/1) {
+    body { grid-template: auto 1fr / 48% 52%; }
+    h1 { grid-column: 1; padding: 6vh 0 0 4vw; font-size: 10.2vw; z-index: 1; }
+    .holder { grid-column: 1; }
+    .holder .bomb { height: 57vh; bottom: 3vh; transform: translateX(-50%); }
+    .task { grid-area: 1 / 2 / 3 / 3; border-top: 0; border-left: 1.4vh solid var(--ink); }
+    .task p { left: 3vw; bottom: 6vh; font-size: 11vh; } .task small { font-size: 3vh; }
+    .run { width: 52vh; right: 5vw; top: 16vh; }
+  }
+</style>
+<body>
+<h1 class="shout cut"><span>You have</span><span>the bomb</span></h1>
+<div class="holder" data-bomb="3 panic"></div>
+<div class="task">
+  <svg class="trail" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M-4 38C14 8 26 70 42 40" fill="none" stroke="#16120e" stroke-width="5" stroke-dasharray="12 9" vector-effect="non-scaling-stroke"/></svg>
+  <button class="run" aria-label="Pass" data-runaway></button>
+  <p class="shout">Catch the button<small>Then pick who gets the bomb.</small></p>
+</div>
+<script src="art.js"></script>
+</body></html>

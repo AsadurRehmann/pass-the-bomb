@@ -1,0 +1,14 @@
+{
+  "name": "pass-the-bomb-design",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "shoot": "node shoot.mjs",
+    "shoot:app": "node shoot-app.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/archivo": "^6.0.1",
+    "playwright": "^1.66.1",
+    "qrcode": "^1.5.4"
+  }
+}

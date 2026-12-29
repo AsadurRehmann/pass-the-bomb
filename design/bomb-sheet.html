@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bomb character sheet</title>
+<link rel="stylesheet" href="poster.css">
+<style>
+  body { overflow: auto; padding: 4vmin; }
+  h1 { font-size: 9vmin; } h1 + p { font-size: max(16px, 2.4vmin); margin: 1vmin 0 3vmin; max-width: 60ch; }
+  .row { display: flex; flex-wrap: wrap; } figure { width: 20%; min-width: 175px; flex: 1; } figcaption { text-align: center; font-size: max(16px, 2.6vmin); }
+</style>
+<body>
+<h1 class="shout">How the bomb is feeling</h1>
+<p>Panic follows how long the round has been going, never how long is left.</p>
+<div class="row">
+  <figure><div data-bomb="0 stand"></div><figcaption>Smug</figcaption></figure>
+  <figure><div data-bomb="1 stand"></div><figcaption>Uneasy</figcaption></figure>
+  <figure><div data-bomb="2 wring"></div><figcaption>Worried</figcaption></figure>
+  <figure><div data-bomb="3 panic"></div><figcaption>Panicking</figcaption></figure>
+  <figure><div data-bomb="4 scream"></div><figcaption>Screaming</figcaption></figure>
+</div>
+<script src="art.js"></script>
+</body></html>

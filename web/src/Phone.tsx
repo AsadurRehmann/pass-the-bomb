@@ -1,0 +1,188 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { NAME_MAX } from '../../shared/constants.ts';
+import type { ErrorCode } from '../../shared/messages.ts';
+import { boot } from './art.ts';
+import { Explosion, rays, Winner } from './endings.tsx';
+import { useGame, type Seen } from './net.ts';
+import { aliveCount, Art, Bomb, Fit, letters, nameOf, Reconnecting, reducedMotion, shake, useMood, useSize } from './parts.tsx';
+import { useSoundOn, useTicking } from './sound.ts';
+import { TASKS } from './tasks/index.ts';
+
+export type Pending = { room: string; name: string };
+
+const ERRORS: Partial<Record<ErrorCode, string>> = {
+  'no-room': 'No room has that code. Check the big screen.',
+  'bad-seat': 'That seat is gone. Clock in again.',
+  started: 'This shift has already started. Watch the big screen.',
+  full: 'The factory is full. Watch the big screen.',
+  'name-taken': 'Someone here already has that name. Try another.',
+  'bad-name': `Names need 1 to ${NAME_MAX} characters.`,
+};
+
+// pending is someone who has asked to join but is not in yet. It names the room
+// because this page may still be connected to the previous one.
+export function Phone({ room, pending, onJoin }: { room: string; pending: Pending | null; onJoin: (pending: Pending | null) => void }) {
+  const { state, me, error, online, replaced, send, clearError } = useGame('player', room);
+  useAwake(me !== null);
+  useEffect(() => {
+    if (pending?.room === room && online && send({ type: 'join', roomId: room, name: pending.name })) onJoin(null);
+  }, [pending, online, room, send, onJoin]);
+
+  if (replaced) return <main className="notice"><h1 className="shout">You opened the game somewhere else</h1><p>Play there, or reload to play here.</p></main>;
+  if (!me || !state) {
+    return (
+      <>
+        <Join room={room} error={error && (ERRORS[error] ?? null)} onJoin={(code, name) => { clearError(); onJoin({ room: code, name }); }} />
+        <Reconnecting online={online} />
+      </>
+    );
+  }
+  return <><Playing state={state} me={me} send={send} /><Reconnecting online={online} /></>;
+}
+
+function Playing({ state, me, send }: { state: Seen; me: string } & Pick<ReturnType<typeof useGame>, 'send'>) {
+  const my = state.players.find(p => p.id === me);
+  if (!my) return null;
+  switch (state.phase) {
+    case 'lobby':
+      return <Waiting mood={0} title="You are on shift" name={my.name} note={`${state.players.filter(p => p.connected).length} clocked in. Watch the big screen.`} />;
+    case 'live':
+      if (state.holderId === me) {
+        return <Holding key={`${state.roundId}/${state.passSeq}`} state={state} me={me} onPass={targetId => send({ type: 'pass', roundId: state.roundId!, passSeq: state.passSeq, targetId })} />;
+      }
+      return my.alive ? <LiveWaiting state={state} me={me} /> : <Out state={state} />;
+    case 'exploded':
+      if (state.victimId === me) return <Explosion loud name="You're" verb="out" note="That was you." />;
+      return <Explosion name={nameOf(state, state.victimId)} verb="is out" note={my.alive ? 'You still have your hands.' : `${aliveCount(state)} left.`} />;
+    case 'over':
+      return state.winnerId === me
+        ? <Winner name="You" verb="win" note="Employee of the month. Still has both hands." />
+        : <Winner name={nameOf(state, state.winnerId) || 'Nobody'} verb="wins" note="Your boots are at reception." />;
+  }
+}
+
+function Join({ room, error, onJoin }: { room: string; error: string | null; onJoin: (room: string, name: string) => void }) {
+  const [code, setCode] = useState(room);
+  const [name, setName] = useState('');
+  const submit = (e: FormEvent) => { e.preventDefault(); if (code.trim() && name.trim()) onJoin(code.trim().toUpperCase(), name.trim()); };
+  return (
+    <main className="clock-in">
+      <div className="slab-edge" /><div className="slab" />
+      <h1 className="shout cut"><span>Clock in</span></h1>
+      <Bomb mood={0} pose="stand" className="hero" />
+      <form onSubmit={submit}>
+        <label>Room code<input className="shout" value={code} onChange={e => setCode(e.target.value)} maxLength={4} autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} required /></label>
+        <label>Your name<input value={name} onChange={e => setName(e.target.value)} maxLength={NAME_MAX} autoComplete="off" autoCorrect="off" spellCheck={false} autoFocus={room !== ''} required /></label>
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="press">Clock in</button>
+      </form>
+    </main>
+  );
+}
+
+function Waiting({ mood, title, name, note }: { mood: 0 | 1 | 2 | 3 | 4; title: string; name: string; note: string }) {
+  const { W, H } = useSize();
+  const soundOn = useSoundOn();
+  return (
+    <main className="waiting">
+      <Art svg={useMemo(() => rays(W, H), [W, H])} className="fill" />
+      <Bomb mood={mood} className="hero" />
+      <div className="plate" role="status">
+        <p>{title}</p>
+        <div><Fit className="shout" max={H * 0.13}>{name}</Fit></div>
+        <p>{note}{!soundOn && ' Tap anywhere for sound.'}</p>
+      </div>
+    </main>
+  );
+}
+
+function LiveWaiting({ state, me }: { state: Seen; me: string }) {
+  const mine = state.fromId === me;
+  const note = mine && state.move === 'forced' ? 'You held it too long.' : mine ? 'Not your problem any more.' : 'Look busy. It could be you next.';
+  return <Waiting mood={useMood(state)} title="The bomb is with" name={nameOf(state, state.holderId)} note={`${aliveCount(state)} left. ${note}`} />;
+}
+
+const BOOTS = `<svg viewBox="-110 -120 220 160" overflow="visible"><path d="M-46 -50q-22 -20 0 -36t0 -30M44 -50q20 -18 0 -34" fill="none" stroke="#f3e6c8" stroke-width="8" stroke-linecap="round"/>${boot(-46, 0, 0, -1)}${boot(46, 0)}</svg>`;
+function Out({ state }: { state: Seen }) {
+  const { H } = useSize();
+  return (
+    <main className="out">
+      <h1 className="shout">You're out</h1>
+      <Art svg={BOOTS} className="boots" />
+      <div className="plate" role="status">
+        <p>The bomb is with</p>
+        <div><Fit className="shout" max={H * 0.1}>{nameOf(state, state.holderId)}</Fit></div>
+        <p>{aliveCount(state)} left. Enjoy the show.</p>
+      </div>
+    </main>
+  );
+}
+
+// First the task, then the choice. The server only hears about the pass. Any
+// slip shakes the screen and restarts the task while the fuse keeps burning.
+function Holding({ state, me, onPass }: { state: Seen; me: string; onPass: (targetId: string) => void }) {
+  const mood = useMood(state);
+  useTicking(true, mood);
+  const [done, setDone] = useState(false);
+  const [slips, setSlips] = useState(0);
+  const screen = useRef<HTMLElement>(null);
+  const task = state.task!;
+  const Task = TASKS[task.kind];
+
+  useEffect(() => {
+    navigator.vibrate?.([80, 60, 160]);
+    shake(screen.current, 12, 320);
+  }, []);
+
+  const onDone = useCallback(() => setDone(true), []);
+  const onWrong = useCallback(() => {
+    setSlips(n => n + 1);
+    navigator.vibrate?.(150);
+    const shift = (x: number, y: number, r: number) => ({ transform: `translate(${x}px, ${y}px) rotate(${r}deg)` });
+    screen.current?.animate(
+      reducedMotion() ? [{ opacity: 0.3 }, { opacity: 1 }] : [shift(0, 0, 0), shift(-16, 5, -1.5), shift(14, -6, 1.5), shift(-12, -4, -1), shift(9, 4, 1), shift(-5, 0, 0), shift(0, 0, 0)],
+      { duration: 380 },
+    );
+  }, []);
+
+  if (done) return <Choose state={state} me={me} mood={mood} onPass={onPass} />;
+  return (
+    <main className={`holding ${task.kind}`} ref={screen}>
+      <h1 className="shout cut"><span>You have</span><span>the bomb</span></h1>
+      <Bomb mood={mood} className="holder" />
+      <Task key={slips} seed={task.seed + slips * 7919} onDone={onDone} onWrong={onWrong} />
+    </main>
+  );
+}
+
+function Choose({ state, me, mood, onPass }: { state: Seen; me: string; mood: 0 | 1 | 2 | 3 | 4; onPass: (id: string) => void }) {
+  const [thrownAt, setThrownAt] = useState<string | null>(null);
+  // Any answer from the server that leaves us holding means: choose again.
+  useEffect(() => setThrownAt(null), [state.receivedAt]);
+  const others = state.players.filter(p => p.alive && p.id !== me);
+  const anyone = others.some(p => p.connected);
+  const columns = others.length > 16 ? 3 : others.length > 5 ? 2 : 1;
+  return (
+    <main className={columns === 3 ? 'choose many' : 'choose'}>
+      <header><h1 className="shout cut"><span>Pick your</span> <span>victim</span></h1><Bomb mood={mood} className="hero" /></header>
+      {!anyone && <p className="error" role="status">Nobody else is here. Hold on.</p>}
+      <div className="victims" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+        {others.map(p => (
+          <button key={p.id} disabled={!p.connected || thrownAt !== null} className={thrownAt === p.id ? 'thrown' : ''} style={{ '--letters': Math.max(6, letters(p.name)), '--columns': columns } as React.CSSProperties} onClick={() => { setThrownAt(p.id); onPass(p.id); }}>{p.name}</button>
+        ))}
+      </div>
+    </main>
+  );
+}
+
+// Keep the phone awake while waiting for a turn. Only works over HTTPS.
+function useAwake(on: boolean) {
+  useEffect(() => {
+    if (!on || !('wakeLock' in navigator)) return;
+    let lock: WakeLockSentinel | undefined, off = false;
+    const ask = () => { if (!document.hidden) navigator.wakeLock.request('screen').then(l => { if (off) void l.release(); else lock = l; }, () => {}); };
+    ask();
+    document.addEventListener('visibilitychange', ask);
+    return () => { off = true; document.removeEventListener('visibilitychange', ask); void lock?.release(); };
+  }, [on]);
+}

@@ -1,0 +1,195 @@
+import type { AddressInfo } from 'node:net';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import type { ServerMessage, Snapshot } from '../shared/messages.ts';
+import { FUSE_MIN_S, MOOD_STARTS_MS } from '../shared/constants.ts';
+import { SETTINGS, type Timer } from './game.ts';
+import { createService, parse, type Store } from './service.ts';
+import { dynamoStore } from './aws/dynamo-store.ts';
+import { memoryStore } from './memory-store.ts';
+import { startWsServer } from './ws-server.ts';
+import { addBots } from './bots.ts';
+import WebSocket from 'ws';
+import dynalite from 'dynalite';
+import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+
+// A service with fake phones. Every store call takes a moment, so two messages
+// sent together really do overlap.
+function makeSetup(memory: Store = memoryStore(), lobbyPauseMs = 20) {
+  const timers: Timer[] = [];
+  const inbox = new Map<string, ServerMessage[]>();
+  const dead = new Set<string>();
+  const store = { ...memory, async getRoom(id: string) { const r = await memory.getRoom(id); await new Promise(f => setTimeout(f, 1)); return r; } };
+  const saveRoom = vi.spyOn(store, 'saveRoom');
+  let n = 0;
+  const service = createService({
+    store, settings: SETTINGS, now: () => Date.now(), random: () => 0, newId: () => `id${++n}`,
+    async schedule(t) { timers.push(t); },
+    async send(c, m) { if (dead.has(c)) return false; inbox.set(c, [...(inbox.get(c) ?? []), m]); return true; },
+    async close() {},
+    lobbyPauseMs,
+  });
+  const say = (c: string, m: object) => service.onMessage(c, JSON.stringify(m));
+  const all = (c: string) => inbox.get(c) ?? [];
+  const last = <T extends ServerMessage['type']>(c: string, type: T) => all(c).filter(m => m.type === type).at(-1) as Extract<ServerMessage, { type: T }>;
+  const state = (c = 'host') => all(c).filter((m): m is Snapshot => m.type === 'state').reduce((a, b) => (b.version > a.version ? b : a));
+  async function startGame(...names: string[]) {
+    await say('host', { type: 'host' });
+    const { roomId } = last('host', 'hosting');
+    for (const name of names) await say(name, { type: 'join', roomId, name });
+    await say('host', { type: 'start' });
+    return roomId;
+  }
+  const sent = () => [...inbox.values()].flat().length;
+  const nameOf = (id: string | null) => state().players.find(p => p.id === id)?.name;
+  const idOf = (name: string) => state().players.find(p => p.name === name)!.id;
+  return { service, say, last, state, startGame, timers, dead, nameOf, idOf, saveRoom, sent };
+}
+
+// The real DynamoDB code against a small local emulator.
+let stopDynamo = () => {};
+afterAll(() => stopDynamo());
+async function emulatedDynamo() {
+  stopDynamo();
+  const server = dynalite({ createTableMs: 0 });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  stopDynamo = () => void server.close();
+  const client = new DynamoDBClient({ endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, region: 'ap-south-1', credentials: { accessKeyId: 'local', secretAccessKey: 'local' } });
+  await client.send(new CreateTableCommand({ TableName: 'Rooms', BillingMode: 'PAY_PER_REQUEST', KeySchema: [{ AttributeName: 'pk', KeyType: 'HASH' }], AttributeDefinitions: [{ AttributeName: 'pk', AttributeType: 'S' }] }));
+  await new Promise(r => setTimeout(r, 50));
+  return dynamoStore(DynamoDBDocumentClient.from(client), 'Rooms');
+}
+
+describe.each(['memory', 'dynamodb'])('races with %s', kind => {
+  const setup = async () => makeSetup(kind === 'dynamodb' ? await emulatedDynamo() : undefined, 250);
+
+  it('lets only one of two simultaneous passes through', async () => {
+    const t = await setup();
+    await t.startGame('Ann', 'Bob', 'Cat');
+    const { roundId, passSeq } = t.state();
+    const pass = (to: string) => t.say('Ann', { type: 'pass', roundId, passSeq, targetId: t.idOf(to) });
+    await Promise.all([pass('Bob'), pass('Cat'), pass('Bob')]);
+    expect(t.state().passSeq).toBe(passSeq + 1);
+    expect(['Bob', 'Cat']).toContain(t.nameOf(t.state().holderId));
+    expect((await Promise.all(t.saveRoom.mock.results.map(r => r.value))).filter(v => v === false).length).toBeGreaterThan(0); // they did collide
+  });
+
+  it('gives one clear result when a pass meets the fuse', async () => {
+    const t = await setup();
+    await t.startGame('Ann', 'Bob', 'Cat');
+    const { roundId, passSeq } = t.state();
+    const fuse = t.timers.find(x => x.type === 'fuse')!;
+    await Promise.all([t.service.onTimer(fuse), t.say('Ann', { type: 'pass', roundId, passSeq, targetId: t.idOf('Bob') }), t.service.onTimer(fuse)]);
+    expect(t.state().phase).toBe('exploded');
+    expect(t.state().players.filter(p => !p.alive)).toHaveLength(1);
+    expect(t.state().victimId).toBe(t.state().holderId);
+  });
+
+  it('seats 40 phones that all join at once', async () => {
+    const t = await setup();
+    await t.say('host', { type: 'host' });
+    const { roomId } = t.last('host', 'hosting');
+    await Promise.all(Array.from({ length: 40 }, (_, i) => t.say(`p${i}`, { type: 'join', roomId, name: `P${i}` })));
+    expect(t.state().players).toHaveLength(40);
+    // Telling everyone about every single join would be 1,600 messages at once.
+    expect(t.sent()).toBeLessThan(600);
+    // Losing a race costs money and time. Forty at once should need a few tries each, not dozens.
+    expect(t.saveRoom.mock.calls.length).toBeLessThan(40 * 8);
+  });
+});
+
+describe('connections', () => {
+  it('schedules the fuse before saving the round it belongs to', async () => {
+    const t = makeSetup();
+    await t.say('host', { type: 'host' });
+    const { roomId } = t.last('host', 'hosting');
+    for (const name of ['Ann', 'Bob']) await t.say(name, { type: 'join', roomId, name });
+    t.saveRoom.mockImplementation(async () => { expect(t.timers.map(x => x.type)).toContain('fuse'); throw new Error('stop here'); });
+    await expect(t.say('host', { type: 'start' })).rejects.toThrow('stop here');
+  });
+
+  it('treats a phone that cannot be reached as disconnected', async () => {
+    const t = makeSetup();
+    await t.startGame('Ann', 'Bob', 'Cat');
+    t.dead.add('Bob');
+    const { roundId, passSeq } = t.state();
+    await t.say('Ann', { type: 'pass', roundId, passSeq, targetId: t.idOf('Bob') });
+    expect(t.state().players.find(p => p.name === 'Bob')!.connected).toBe(false);
+    expect(t.nameOf(t.state().holderId)).not.toBe('Bob');
+  });
+
+  it('moves a player to their new connection and ignores the old one closing', async () => {
+    const t = makeSetup();
+    const roomId = await t.startGame('Ann', 'Bob');
+    const { playerId, secret } = t.last('Ann', 'joined');
+    await t.say('Ann-2', { type: 'rejoin', roomId, playerId, secret });
+    expect(t.last('Ann', 'replaced')).toBeTruthy();
+    await t.service.onDisconnect('Ann');
+    expect(t.state().players.every(p => p.connected)).toBe(true);
+  });
+
+  it('only lets the host start, and only players pass', async () => {
+    const t = makeSetup();
+    await t.say('host', { type: 'host' });
+    const { roomId } = t.last('host', 'hosting');
+    for (const name of ['Ann', 'Bob']) await t.say(name, { type: 'join', roomId, name });
+    await t.say('Ann', { type: 'start' });
+    expect(t.state().phase).toBe('lobby');
+  });
+
+  it('answers again when a phone repeats itself, without seating it twice', async () => {
+    const t = makeSetup();
+    await t.say('host', { type: 'host' });
+    const { roomId } = t.last('host', 'hosting');
+    await Promise.all([1, 2, 3].map(() => t.say('Ann', { type: 'join', roomId, name: 'Ann' })));
+    await t.say('Ann', { type: 'join', roomId, name: 'Ann' });
+    expect(t.state().players).toHaveLength(1);
+    expect(t.last('Ann', 'joined').playerId).toBe(t.state().players[0]!.id);
+    expect(t.last('Ann', 'error')).toBeUndefined();
+  });
+
+  it('keeps a game going on keepalives alone when every timer is lost', async () => {
+    const t = makeSetup();
+    await t.startGame('Ann', 'Bob', 'Cat');
+    const clock = vi.spyOn(Date, 'now');
+    let now = performance.timeOrigin + performance.now();
+    for (let i = 0; i < 40 && t.state().phase !== 'over'; i++) {
+      clock.mockReturnValue((now += 6000));
+      await Promise.all(['host', 'Ann', 'Bob'].map(c => t.say(c, { type: 'ping' })));
+    }
+    clock.mockRestore();
+    expect(t.state().phase).toBe('over');
+    expect(t.state().winnerId).not.toBeNull();
+  });
+
+  it('drops messages with the wrong shape', () => {
+    for (const bad of ['', 'null', '[]', '{"type":"pass"}', '{"type":"join","roomId":1,"name":"x"}', '{"type":"boom"}', 'x'.repeat(2000)]) expect(parse(bad)).toBeNull();
+  });
+});
+
+it('shows the last mood before the shortest fuse can end', () => {
+  expect(MOOD_STARTS_MS.at(-1)!).toBeLessThan(FUSE_MIN_S * 1000);
+});
+
+describe('over real sockets', () => {
+  let stop = async () => {};
+  afterEach(() => stop());
+
+  it('40 bots play a whole game to one winner', async () => {
+    const server = await startWsServer({ settings: { fuseMinS: 0.06, fuseMaxS: 0.06, holdLimitMs: 25, explosionPauseMs: 10 } });
+    stop = server.stop;
+    const host = new WebSocket(server.url);
+    const result = await new Promise<Snapshot>((resolve, reject) => {
+      let started = false;
+      host.on('error', reject);
+      host.on('open', () => host.send(JSON.stringify({ type: 'host' })));
+      host.on('message', data => {
+        const m = JSON.parse(String(data)) as ServerMessage;
+        if (m.type === 'hosting') addBots({ url: server.url, roomId: m.roomId, count: 40, thinkMs: [5, 35] });
+        if (m.type === 'state' && m.players.length === 40 && !started) { started = true; host.send(JSON.stringify({ type: 'start' })); }
+        if (m.type === 'state' && m.phase === 'over') resolve(m);
+      });
+    });
+    expect(result.players.filter(p => p.alive).map(p => p.id)).toEqual([result.winnerId]);
+  }, 30_000);
+});

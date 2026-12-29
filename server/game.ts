@@ -1,0 +1,265 @@
+// The rules of the game. Pure functions only: no sockets, timers, storage or
+// AWS. Each one takes a room and returns the next room, or says why not.
+import type { ErrorCode, Phase, Snapshot, TaskKind } from '../shared/messages.ts';
+import { EXPLOSION_PAUSE_MS, FUSE_MAX_S, FUSE_MIN_S, HOLD_LIMIT_MS, MAX_PLAYERS, NAME_MAX } from '../shared/constants.ts';
+
+export type Player = { id: string; name: string; secret: string; connId: string | null; alive: boolean };
+
+export type Room = {
+  id: string;
+  version: number;
+  hostSecret: string;
+  hostConnId: string | null;
+  phase: Phase;
+  players: Player[];
+  roundId: string | null;
+  passSeq: number;
+  passes: number;
+  holderId: string | null;
+  move: Snapshot['move'];
+  fromId: string | null;
+  task: Snapshot['task'];
+  roundStartedAt: number;
+  holdStartedAt: number;
+  dueAt: number; // when the fuse, or the pause after an explosion, ends. Secret.
+  victimId: string | null;
+  goneIds: string[];
+  winnerId: string | null;
+};
+
+// A message to our future selves. Each one names the moment it belongs to, so
+// it can be ignored if the game has moved on.
+export type Timer = { roomId: string; roundId: string; delayMs: number } & (
+  | { type: 'fuse' }
+  | { type: 'hold'; passSeq: number }
+  | { type: 'next' }
+);
+
+export type Settings = { fuseMinS: number; fuseMaxS: number; holdLimitMs: number; explosionPauseMs: number };
+export const SETTINGS: Settings = {
+  fuseMinS: FUSE_MIN_S,
+  fuseMaxS: FUSE_MAX_S,
+  holdLimitMs: HOLD_LIMIT_MS,
+  explosionPauseMs: EXPLOSION_PAUSE_MS,
+};
+
+// The outside world, passed in so tests can control it.
+export type World = { now: number; random: () => number; newId: () => string; settings: Settings };
+
+export type Change = { ok: true; room: Room; timers: Timer[] };
+export type Refusal = { ok: false; code: ErrorCode | 'ignored' };
+export type Result = Change | Refusal;
+
+const refuse = (code: Refusal['code']): Refusal => ({ ok: false, code });
+const IGNORED = refuse('ignored');
+const TASKS: TaskKind[] = ['runaway', 'stroop', 'terms'];
+
+// Work on a copy, and count the version up so clients can spot old snapshots.
+function change(room: Room, edit: (next: Room) => Timer[] | void): Change {
+  const next = structuredClone(room);
+  next.version++;
+  const timers = edit(next) ?? [];
+  return { ok: true, room: next, timers };
+}
+
+const pick = <T>(list: T[], world: World): T | undefined => list[Math.floor(world.random() * list.length)];
+const find = (room: Room, id: string | null) => room.players.find(p => p.id === id);
+const isHere = (p: Player) => p.alive && p.connId !== null;
+
+export function createRoom(id: string, hostConnId: string, world: World): Room {
+  return {
+    id, version: 1, hostSecret: world.newId(), hostConnId, phase: 'lobby', players: [],
+    roundId: null, passSeq: 0, passes: 0, holderId: null, move: 'start', fromId: null, task: null,
+    roundStartedAt: 0, holdStartedAt: 0, dueAt: 0, victimId: null, goneIds: [], winnerId: null,
+  };
+}
+
+export function cleanName(raw: string): string {
+  return raw.normalize('NFC').replace(/[\p{C}\p{Z}\s]+/gu, ' ').trim();
+}
+
+export function join(room: Room, connId: string, rawName: string, world: World): Result {
+  // The phone asked twice because our first answer got lost. It is already in.
+  if (room.players.some(p => p.connId === connId)) return change(room, () => {});
+  if (room.phase !== 'lobby') return refuse('started');
+  const name = cleanName(rawName);
+  if (!name || [...name].length > NAME_MAX) return refuse('bad-name');
+  const same = room.players.find(p => p.name.toLowerCase() === name.toLowerCase());
+  if (same?.connId) return refuse('name-taken');
+  // A name whose phone has gone can be taken again before the game starts.
+  const others = room.players.filter(p => p !== same);
+  if (others.length >= MAX_PLAYERS) return refuse('full');
+  return change(room, next => {
+    next.players = [...others, { id: world.newId(), name, secret: world.newId(), connId, alive: true }];
+  });
+}
+
+export function rejoin(room: Room, connId: string, playerId: string, secret: string, world: World): Result {
+  const player = find(room, playerId);
+  if (!player || player.secret !== secret) return refuse('bad-seat');
+  return change(room, next => {
+    find(next, playerId)!.connId = connId;
+    // The bomb may have been stuck because nobody else was here to take it.
+    const holder = find(next, next.holderId);
+    const overdue = world.now - next.holdStartedAt >= world.settings.holdLimitMs;
+    if (next.phase === 'live' && holder && holder.id !== playerId && (!isHere(holder) || overdue)) return forceMove(next, world);
+  });
+}
+
+export function reclaimHost(room: Room, connId: string, secret: string): Result {
+  if (room.hostSecret !== secret) return refuse('bad-seat');
+  return change(room, next => { next.hostConnId = connId; });
+}
+
+export function start(room: Room, world: World): Result {
+  if (room.phase !== 'lobby') return IGNORED;
+  if (room.players.filter(isHere).length < 2) return refuse('too-few');
+  return change(room, next => startRound(next, world));
+}
+
+export type PassIntent = { roundId: string; passSeq: number; targetId: string };
+
+export function pass(room: Room, senderId: string, intent: PassIntent, world: World): Result {
+  const target = find(room, intent.targetId);
+  const allowed =
+    room.phase === 'live' &&
+    room.holderId === senderId &&
+    room.roundId === intent.roundId &&
+    room.passSeq === intent.passSeq &&
+    target !== undefined && isHere(target) && target.id !== senderId;
+  if (!allowed) return IGNORED;
+  return change(room, next => {
+    next.passes++;
+    return giveBomb(next, target.id, 'pass', world);
+  });
+}
+
+// connId is whichever connection closed. If the player already came back on a
+// new one, the old one closing means nothing.
+export function disconnect(room: Room, connId: string, world: World): Result {
+  if (room.hostConnId === connId) return change(room, next => { next.hostConnId = null; });
+  const player = room.players.find(p => p.connId === connId);
+  if (!player) return IGNORED;
+  return change(room, next => {
+    find(next, player.id)!.connId = null;
+    if (next.phase === 'live' && next.holderId === player.id) return forceMove(next, world);
+  });
+}
+
+export function timerFired(room: Room, timer: Timer, world: World): Result {
+  if (room.roundId !== timer.roundId) return IGNORED;
+  switch (timer.type) {
+    case 'fuse':
+      return room.phase === 'live' ? change(room, next => explode(next, world)) : IGNORED;
+    case 'hold': {
+      const current = room.phase === 'live' && room.passSeq === timer.passSeq;
+      if (!current || candidates(room).length === 0) return IGNORED;
+      return change(room, next => forceMove(next, world));
+    }
+    case 'next':
+      return room.phase === 'exploded' ? change(room, next => startRound(next, world)) : IGNORED;
+  }
+}
+
+// The safety net. A queue can lose a timer, and a round without a fuse would
+// never end. So every keepalive from anyone also asks: is something overdue?
+const LATE_MS = 1000; // timers that work are never more than a few tenths late
+export function catchUp(room: Room, world: World): Result {
+  if (room.phase !== 'live' && room.phase !== 'exploded') return IGNORED;
+  if (world.now >= room.dueAt + LATE_MS) return change(room, next => (next.phase === 'live' ? explode(next, world) : startRound(next, world)));
+  const stalled = room.phase === 'live' && world.now >= room.holdStartedAt + world.settings.holdLimitMs + LATE_MS;
+  return stalled && candidates(room).length > 0 ? change(room, next => forceMove(next, world)) : IGNORED;
+}
+
+const candidates = (room: Room) => room.players.filter(p => isHere(p) && p.id !== room.holderId);
+
+function giveBomb(room: Room, toId: string, move: Room['move'], world: World): Timer[] {
+  room.fromId = room.holderId;
+  room.holderId = toId;
+  room.move = move;
+  room.passSeq++;
+  room.holdStartedAt = world.now;
+  room.task = { kind: pick(TASKS, world)!, seed: 1 + Math.floor(world.random() * 1e6) };
+  return [{ type: 'hold', roomId: room.id, roundId: room.roundId!, passSeq: room.passSeq, delayMs: world.settings.holdLimitMs }];
+}
+
+function forceMove(room: Room, world: World): Timer[] {
+  const to = pick(candidates(room), world);
+  return to ? giveBomb(room, to.id, 'forced', world) : [];
+}
+
+function startRound(room: Room, world: World): Timer[] {
+  room.victimId = null;
+  room.goneIds = [];
+  room.holderId = null;
+  const alive = room.players.filter(p => p.alive);
+  if (alive.length === 1) return finish(room, alive[0]!.id);
+  const first = pick(room.players.filter(isHere), world);
+  if (!first) return finish(room, null);
+  room.phase = 'live';
+  // Random, not counted: a timer left over from a failed write can never match.
+  room.roundId = world.newId();
+  room.roundStartedAt = world.now;
+  const { fuseMinS, fuseMaxS } = world.settings;
+  // Whole seconds, because that is all SQS can delay by.
+  const seconds = fuseMinS + Math.floor(world.random() * (fuseMaxS - fuseMinS + 1));
+  room.dueAt = world.now + seconds * 1000;
+  return [
+    { type: 'fuse', roomId: room.id, roundId: room.roundId, delayMs: seconds * 1000 },
+    ...giveBomb(room, first.id, 'start', world),
+  ];
+}
+
+// The holder is out, and so is anyone still disconnected. The one exception:
+// if the holder is the only player still here, everyone else has left, so the
+// holder wins. Otherwise the last two could win by switching off their phone.
+function explode(room: Room, world: World): Timer[] {
+  const holder = find(room, room.holderId)!;
+  const gone = room.players.filter(p => p.alive && p.connId === null && p !== holder);
+  const survivors = candidates(room);
+  for (const p of gone) p.alive = false;
+  room.goneIds = gone.map(p => p.id);
+  room.task = null;
+
+  if (survivors.length === 0) {
+    if (isHere(holder)) return finish(room, holder.id);
+    holder.alive = false;
+    return finish(room, null);
+  }
+  holder.alive = false;
+  room.victimId = holder.id;
+  room.phase = 'exploded';
+  room.dueAt = world.now + world.settings.explosionPauseMs;
+  return [{ type: 'next', roomId: room.id, roundId: room.roundId!, delayMs: world.settings.explosionPauseMs }];
+}
+
+function finish(room: Room, winnerId: string | null): Timer[] {
+  room.phase = 'over';
+  room.holderId = null;
+  room.task = null;
+  room.winnerId = winnerId;
+  return [];
+}
+
+// What everyone may see. Built field by field, so a new secret in Room can
+// never leak by accident.
+export function toSnapshot(room: Room, now: number): Snapshot {
+  return {
+    type: 'state',
+    version: room.version,
+    roomId: room.id,
+    phase: room.phase,
+    players: room.players.map(p => ({ id: p.id, name: p.name, alive: p.alive, connected: p.connId !== null })),
+    roundId: room.roundId,
+    passSeq: room.passSeq,
+    passes: room.passes,
+    holderId: room.holderId,
+    move: room.move,
+    fromId: room.fromId,
+    task: room.task,
+    elapsedMs: room.phase === 'live' ? Math.max(0, now - room.roundStartedAt) : 0,
+    victimId: room.victimId,
+    goneIds: room.goneIds,
+    winnerId: room.winnerId,
+  };
+}

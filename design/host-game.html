@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mock: host game</title>
+<link rel="stylesheet" href="poster.css">
+<style>
+  #floor { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .middle { position: absolute; left: 0; right: 0; top: 50%; text-align: center; }
+  .call { color: var(--red); display: inline-block; }
+  .fit { width: 45vw; margin: 0 auto; padding-top: 8.6vh; }
+  .left { font-size: 4.4vh; margin-top: 2.7vh; }
+  .flying { position: absolute; left: 50%; top: 50%; width: 43vh; transform: translate(-50%, -81%) rotate(-7deg); }
+  .ray-name { font-family: Archivo; font-weight: 900; font-stretch: 70%; }
+  @media (max-aspect-ratio: 1/1) {
+    .fit { width: 168px; padding-top: 50px; } .call span { display: block; }
+    .left { font-size: 26px; margin-top: 14px; }
+    .flying { width: 205px; }
+  }
+</style>
+<body>
+<svg id="floor" aria-hidden="true"></svg>
+<div class="flying" data-bomb="2 fly"></div>
+<div class="middle"><div class="fit"><h1 class="shout cut call" id="call"></h1></div><p class="shout left">27 left</p></div>
+<script src="art.js"></script>
+<script>
+  // The sunburst is the circle of players: one ray each. A ray burns black when
+  // its player is out. The ray the bomb is flying to turns red.
+  const W = innerWidth, H = innerHeight, tall = H > W, cx = W / 2, cy = H / 2;
+  const OUT = new Set([3, 5, 8, 11, 14, 18, 22, 25, 28, 31, 34, 36, 38]), FROM = 19, TO = 1;
+  const seats = NAMES.slice(); [seats[0], seats[FROM]] = [seats[FROM], seats[0]];
+  const n = seats.length;
+  // Squash the angles so rays by the short sides are as roomy as the others.
+  const kx = tall ? 1 : 1.35, ky = tall ? 1.7 : 1;
+  const angle = i => { const t = (i / n) * Math.PI * 2; return Math.atan2(ky * Math.sin(t), kx * Math.cos(t)); };
+  const rx = tall ? 104 : W * .325, ry = tall ? H * .3 : H * .282;     // the middle plate
+  const edge = a => Math.min(cx / Math.abs(Math.cos(a)), cy / Math.abs(Math.sin(a)));
+  const plate = a => 1 / Math.hypot(Math.cos(a) / rx, Math.sin(a) / ry);
+  const line = tall ? 3 : H * .0055, far = W + H;
+  const at = (a, r) => `${(cx + Math.cos(a) * r).toFixed(1)} ${(cy + Math.sin(a) * r).toFixed(1)}`;
+  const wedge = (i, fill) => `<path d="M${cx} ${cy}L${at(angle(i - .5), far)}L${at(angle(i + .5), far)}z" fill="${fill}" stroke="${INK}" stroke-width="${line}"/>`;
+
+  // ?to=Name tries another name in the headline.
+  call.innerHTML = '<span></span> <span>catch</span>';
+  call.firstChild.textContent = (new URLSearchParams(location.search).get('to') ?? 'Marcus') + ',';
+  document.fonts.load('900 99px Archivo').then(() => fit(call, tall ? 50 : H * .1));
+  floor.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  let rays = '', names = '';
+  seats.forEach((name, i) => {
+    const out = OUT.has(i), a = angle(i), flip = Math.cos(a) < -1e-6;
+    rays += wedge(i, out ? INK : i === TO ? RED : i % 2 ? CREAM : MUSTARD);
+    const outer = Math.min(edge(a), (tall ? 1.02 : .98) * Math.hypot(cx, cy)) - (tall ? 10 : H * .03), room = outer - plate(a) - (tall ? 8 : H * .025);
+    const size = Math.min(tall ? 19 : H * (i === TO ? .066 : .05), room / (name.length * .47));
+    const r = outer, deg = a * 180 / Math.PI + (flip ? 180 : 0);
+    names += `<text class="ray-name" transform="translate(${at(a, r)}) rotate(${deg})" y="${size * .35}" text-anchor="${flip ? 'start' : 'end'}" font-size="${size}" fill="${out ? '#8d7f66' : i === TO ? CREAM : INK}">${name}</text>`;
+  });
+  const oval = (dx, fill) => `<ellipse cx="${cx + dx}" cy="${cy + dx}" rx="${rx}" ry="${ry}" fill="${fill}" stroke="${INK}" stroke-width="${line * 2.2}"/>`;
+  const a0 = angle(FROM), a1 = angle(TO);
+  floor.innerHTML = rays + names + oval(line * 2.6, INK) + oval(0, CREAM) +
+    `<path d="M${at(a0, plate(a0) * .97)}Q${cx} ${cy - ry * (tall ? .9 : 1.25)} ${at(a1, plate(a1) * .97)}" fill="none" stroke="${INK}" stroke-width="${line * 1.8}" stroke-dasharray="${line * 5} ${line * 4}"/>`;
+</script>
+</body></html>

@@ -1,0 +1,24 @@
+@font-face { font-family: Archivo; src: url(/fonts/archivo.woff2) format('woff2'); font-weight: 100 900; font-stretch: 62% 125%; font-display: block; }
+:root { --ink: #16120e; --cream: #f3e6c8; --red: #d3261a; --mustard: #e9a91c; }
+* { box-sizing: border-box; margin: 0; }
+html, body, #root { height: 100%; }
+html { overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+body { font-family: Archivo, sans-serif; font-weight: 700; font-stretch: 88%; color: var(--ink); background: var(--cream); overflow: hidden; }
+svg { display: block; }
+
+/* Paper: grain and flecks over everything, in ink colour so it never shows on black. No
+   blend mode: that would be slow on phones. */
+body::after {
+  content: ''; position: fixed; inset: 0; z-index: 99; pointer-events: none; will-change: transform;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='420'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.75' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .09 0 0 0 0 .07 0 0 0 0 .05 0 0 0 1.5 -.62'/%3E%3C/filter%3E%3Cfilter id='f'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.07 .11' numOctaves='3' seed='4' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .09 0 0 0 0 .07 0 0 0 0 .05 0 0 0 7 -4.6'/%3E%3C/filter%3E%3Crect width='420' height='420' filter='url(%23g)' opacity='.32'/%3E%3Crect width='420' height='420' filter='url(%23f)' opacity='.14'/%3E%3C/svg%3E");
+}
+
+.shout, .svg-shout { font-family: Archivo, sans-serif; font-weight: 900; font-stretch: 62%; text-transform: uppercase; }
+.shout { line-height: .84; letter-spacing: .012em; word-spacing: .1em; white-space: nowrap; }
+/* Outlined poster lettering with a hard offset shadow. Sizes follow the type. */
+.cut { color: var(--cream); -webkit-text-stroke: .07em var(--ink); paint-order: stroke fill; text-shadow: .05em .055em 0 var(--ink); letter-spacing: .03em; }
+.cut.y { color: var(--mustard); }
+
+.press { font: inherit; font-weight: 900; font-stretch: 62%; text-transform: uppercase; color: var(--ink); background: var(--mustard); border: .12em solid var(--ink); border-radius: 0; box-shadow: .16em .16em 0 var(--ink); padding: .22em .5em .2em; line-height: 1; cursor: pointer; }
+.press:active { transform: translate(.16em, .16em); box-shadow: none; }
+.press:focus-visible { outline: .1em solid var(--red); outline-offset: .12em; }

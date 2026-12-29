@@ -1,0 +1,126 @@
+// Screenshots every screen of the real app with a pretend server, and reports
+// errors, sideways overflow and text that spills out.
+// Usage: npm run shoot:app [name filter]
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+import { mkdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../web', import.meta.url));
+const dir = fileURLToPath(new URL('./shots/app/', import.meta.url));
+mkdirSync(dir, { recursive: true });
+const NAMES = 'Bartholomew Mo WWWWWWWWWWWW Priya Christopher Zed Aaliyah Tom Maximiliano Ines Oluwaseun Kai Montgomerie Bea Alexandrina Raj Konstantinos Yu Persephone Al Guinevere Sam Wilhelmina Jo Evangeline Max Theodora Eli Balthazar Nia Cassiopeia Lee Fitzwilliam Uma Marguerite Dev Thaddeus Ana Ignatius Viv'.split(' ').map(n => n.slice(0, 12));
+const people = (n, out = []) => NAMES.slice(0, n).map((name, i) => ({ id: `p${i}`, name, alive: !out.includes(i), connected: i !== 9 }));
+const snap = (phase, players, over = {}) => ({ type: 'state', version: 1, roomId: 'KTMW', phase, players, roundId: 'r', passSeq: 4, passes: 131, holderId: null, move: 'pass', fromId: null, task: null, elapsedMs: 0, victimId: null, goneIds: [], winnerId: null, ...over });
+const some = [3, 7, 11, 12, 20, 21, 30, 33];
+const live = (n, holder, from, over = {}) => snap('live', people(n, n > 20 ? some : []), { holderId: `p${holder}`, fromId: from === null ? null : `p${from}`, task: { kind: 'runaway', seed: 7 }, elapsedMs: 5000, ...over });
+const task = kind => ({ task: { kind, seed: 42 } });
+
+// at: freeze the animations this many ms in. Otherwise wait for them to end.
+const scenes = {
+  'host-lobby': { state: snap('lobby', people(40)) },
+  'host-lobby-stats': { state: snap('lobby', people(12)), stats: true },
+  'host-start': { state: live(40, 0, null, { move: 'start', elapsedMs: 0 }) },
+  'host-flight': { state: live(40, 14, 0), at: 330 },
+  'host-floor': { state: live(40, 0, 14, { elapsedMs: 9000 }), stats: false },
+  'host-floor-stats': { state: live(40, 24, 14, { elapsedMs: 9000 }), stats: true },
+  'host-flight-near': { state: live(12, 3, 2), at: 420 },
+  'host-two': { state: live(2, 0, 1, { move: 'forced' }) },
+  'host-boom': { state: snap('exploded', people(40, some), { victimId: 'p0', goneIds: ['p9'] }), at: 190 },
+  'host-boom-late': { state: snap('exploded', people(40, some), { victimId: 'p0' }), at: 420 },
+  'host-stamping': { state: snap('exploded', people(40, some), { victimId: 'p0' }), at: 790 },
+  'host-out': { state: snap('exploded', people(40, some), { victimId: 'p0', goneIds: ['p9'] }) },
+  'host-out-wide': { state: snap('exploded', people(40, some), { victimId: 'p2' }) },
+  'host-out-still': { state: snap('exploded', people(40, some), { victimId: 'p0' }), still: true },
+  'host-winner': { state: snap('over', people(40, some), { winnerId: 'p0' }) },
+  'host-winner-short': { state: snap('over', people(40, some), { winnerId: 'p1' }), stats: true },
+  'host-offline': { state: live(12, 3, 2), drop: true },
+  'phone-join': { me: null },
+  'phone-waiting': { me: 2, state: snap('lobby', people(40)) },
+  'phone-live': { me: 2, state: live(40, 0, 2) },
+  'phone-runaway': { me: 0, state: live(40, 0, 1, task('runaway')) },
+  'phone-stroop': { me: 0, state: live(40, 0, 1, { ...task('stroop'), elapsedMs: 9000 }) },
+  'phone-terms': { me: 0, state: live(40, 0, 1, task('terms')) },
+  'phone-choose': { me: 0, state: live(40, 0, 1, task('terms')), solve: true },
+  'phone-choose-few': { me: 0, state: live(4, 0, 1, task('terms')), solve: true },
+  'phone-boom': { me: 0, state: snap('exploded', people(40, some), { victimId: 'p0' }), at: 190 },
+  'phone-out': { me: 0, state: snap('exploded', people(40, some), { victimId: 'p0' }) },
+  'phone-other-out': { me: 1, state: snap('exploded', people(40, some), { victimId: 'p2' }) },
+  'phone-spectate': { me: 3, state: live(40, 0, 1) },
+  'phone-win': { me: 1, state: snap('over', people(40, some), { winnerId: 'p1' }) },
+  'phone-lose': { me: 3, state: snap('over', people(40, some), { winnerId: 'p2' }) },
+  'phone-offline': { me: 2, state: live(40, 0, 2), drop: true },
+};
+const SIZES = { projector: [1920, 1080], phone: [390, 844], small: [360, 640] };
+
+const vite = await createServer({ root, configFile: `${root}/vite.config.ts`, // As long as a real AWS address, once the port is added, so the lobby is tested with the worst one.
+  define: { __LAN_ADDRESS__: JSON.stringify('abcde12345.execute-api.ap-south-1.amazon') }, server: { port: 5199, host: '127.0.0.1' }, logLevel: 'error' });
+await vite.listen();
+const url = `http://127.0.0.1:${vite.httpServer.address().port}`;
+const browser = await chromium.launch();
+const shots = [];
+
+async function shoot(name, scene, size) {
+  const [width, height] = SIZES[size];
+  const page = await browser.newPage({ viewport: { width, height }, reducedMotion: scene.still ? 'reduce' : 'no-preference' });
+  const complain = what => console.log(`${name} ${size}: ${what}`);
+  page.on('pageerror', e => complain(`ERROR ${e.message}`));
+  page.on('console', m => { if (m.type() === 'error' && !scene.drop) complain(`CONSOLE ${m.text()}`); });
+  let down = false;
+  await page.routeWebSocket(/\/ws$/, ws => {
+    if (down) return ws.close();
+    ws.onMessage(raw => {
+      const m = JSON.parse(raw), say = o => ws.send(JSON.stringify(o));
+      if (m.type === 'ping') return setTimeout(() => say({ type: 'pong' }), 40);
+      if (m.type === 'host') say({ type: 'hosting', roomId: 'KTMW', secret: 's' });
+      if (m.type === 'rejoin') say({ type: 'joined', roomId: 'KTMW', playerId: m.playerId, secret: 's' });
+      if (scene.state) say(scene.state);
+      if (scene.drop) setTimeout(() => { down = true; ws.close(); }, 1200);
+    });
+  });
+  const host = name.startsWith('host');
+  if (scene.me != null) await page.addInitScript(id => localStorage.setItem('bomb-seat-KTMW', JSON.stringify({ playerId: id, secret: 's' })), `p${scene.me}`);
+  // Stop every animation at the same moment, however slow this computer is.
+  if (scene.at !== undefined) await page.addInitScript(at => {
+    const hold = () => { for (const a of document.getAnimations()) { a.pause(); a.currentTime = at; } requestAnimationFrame(hold); };
+    hold();
+  }, scene.at);
+  await page.goto(`${url}/#${host ? 'host' : 'KTMW'}`);
+  await page.waitForSelector('main');
+  await page.evaluate(() => document.fonts.ready);
+  if (scene.stats && await page.isVisible('.stats button')) await page.click('.stats button');
+  if (scene.solve) await page.locator('.agree button').click();
+  await page.waitForTimeout(scene.at !== undefined ? 700 : scene.drop ? 2800 : 1700);
+  const faults = await page.evaluate(settled => {
+    const found = [];
+    if (settled && document.documentElement.scrollWidth > innerWidth) found.push('OVERFLOW sideways');
+    if (settled) for (const el of document.querySelectorAll('h1, h2, p, dl, button:not(.agree button)')) {
+      const r = el.getBoundingClientRect();
+      if (r.width && !el.closest('.scroll, .yard') && (r.left < -2 || r.right > innerWidth + 2)) found.push(`OFF SCREEN ${el.className} "${el.textContent.slice(0, 30)}"`);
+    }
+    return found;
+  }, scene.at === undefined);
+  faults.forEach(complain);
+  await page.screenshot({ path: `${dir}${name}-${size}.png` });
+  shots.push(`${name}-${size}`);
+  await page.close();
+}
+
+const jobs = Object.entries(scenes).filter(([n]) => n.includes(process.argv[2] ?? '')).flatMap(([name, scene]) =>
+  (name.startsWith('host') ? ['projector', 'phone'] : ['phone', 'small', ...(process.env.WIDE ? ['projector'] : [])]).map(size => () => shoot(name, scene, size)));
+await Promise.all(Array.from({ length: 6 }, async () => { for (let job; (job = jobs.shift());) await job(); }));
+
+// Contact sheets, so everything can be looked at together.
+for (const [sheet, size, w] of [['projector', 'projector', 760], ['host-on-phone', 'phone', 250], ['phones', 'phone', 250], ['phones-small', 'small', 250]]) {
+  const mine = shots.filter(s => s.endsWith(`-${size}`) && (size !== 'phone' || s.startsWith('host') === (sheet === 'host-on-phone'))).sort();
+  if (!mine.length) continue;
+  const page = await browser.newPage({ viewport: { width: sheet === 'projector' ? 1560 : 1580, height: 100 } });
+  await page.goto(`${url}/fonts/OFL.txt`);
+  const { readFileSync } = await import('node:fs');
+  await page.setContent(`<body style="margin:8px;display:flex;flex-wrap:wrap;gap:8px;font:14px sans-serif">${mine.map(s => `<figure style="margin:0;width:${w}px"><img width="${w}" src="data:image/png;base64,${readFileSync(`${dir}${s}.png`).toString('base64')}"><figcaption>${s}</figcaption></figure>`).join('')}`);
+  await page.screenshot({ path: `${dir}sheet-${sheet}.png`, fullPage: true });
+}
+await browser.close();
+await vite.close();
+console.log(`${shots.length} screenshots in design/shots/app`);
+process.exit();

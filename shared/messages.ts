@@ -1,0 +1,45 @@
+// Everything that travels over the WebSocket, in both directions.
+
+export type TaskKind = 'runaway' | 'stroop' | 'terms';
+export type Phase = 'lobby' | 'live' | 'exploded' | 'over';
+
+export type PublicPlayer = { id: string; name: string; alive: boolean; connected: boolean };
+
+// The whole public state of a room. It never contains anything about the fuse.
+export type Snapshot = {
+  type: 'state';
+  version: number;
+  roomId: string;
+  phase: Phase;
+  players: PublicPlayer[];
+  roundId: string | null;
+  passSeq: number;
+  passes: number; // made by players in this game, not counting forced moves
+  holderId: string | null;
+  // How the bomb reached the holder, and from whom.
+  move: 'start' | 'pass' | 'forced';
+  fromId: string | null;
+  task: { kind: TaskKind; seed: number } | null;
+  elapsedMs: number; // since the round started
+  victimId: string | null;
+  goneIds: string[]; // out this round because they never reconnected
+  winnerId: string | null;
+};
+
+export type ClientMessage =
+  | { type: 'host'; roomId?: string; secret?: string }
+  | { type: 'join'; roomId: string; name: string }
+  | { type: 'rejoin'; roomId: string; playerId: string; secret: string }
+  | { type: 'start' }
+  | { type: 'pass'; roundId: string; passSeq: number; targetId: string }
+  | { type: 'ping' };
+
+export type ErrorCode = 'no-room' | 'started' | 'full' | 'name-taken' | 'bad-name' | 'too-few' | 'bad-seat';
+
+export type ServerMessage =
+  | Snapshot
+  | { type: 'hosting'; roomId: string; secret: string }
+  | { type: 'joined'; roomId: string; playerId: string; secret: string }
+  | { type: 'error'; code: ErrorCode }
+  | { type: 'replaced' } // this seat was opened somewhere else
+  | { type: 'pong' };

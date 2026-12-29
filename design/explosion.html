@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mock: explosion</title>
+<link rel="stylesheet" href="poster.css">
+<style>
+  body { background: var(--red); }
+  #boom { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .who { position: absolute; left: 11vw; right: 11vw; top: 47%; transform: translateY(-50%) rotate(-5deg); text-align: center; }
+  .who h1 { display: inline-block; }
+  .who p { font-size: 21vh; margin-top: .06em; }
+  .sign { position: absolute; right: 3vw; bottom: 5vh; background: var(--cream); border: .8vh solid var(--ink); box-shadow: 1.4vh 1.4vh 0 var(--ink); padding: 1.6vh 1.6vw; display: flex; align-items: center; gap: 1.4vw; font-size: 3.3vh; line-height: 1.1; }
+  .sign b { font-size: 11vh; color: var(--red); }
+  @media (max-aspect-ratio: 1/1) {
+    .who { left: 38px; right: 38px; top: 45%; }
+    .sign { left: 20px; right: 20px; bottom: 24px; font-size: 20px; gap: 14px; padding: 12px 14px; border-width: 5px; box-shadow: 7px 7px 0 var(--ink); }
+    .sign b { font-size: 66px; }
+  }
+</style>
+<body>
+<svg id="boom" aria-hidden="true"></svg>
+<div class="who"><h1 class="shout cut" id="name">Marcus</h1><p class="shout cut y" id="verb">is out</p></div>
+<div class="sign"><b class="shout">0</b><span id="note">seconds since the last accident.<br>26 workers left.</span></div>
+<script src="art.js"></script>
+<script>
+  if (new URLSearchParams(location.search).get('view') === 'phone') {
+    document.getElementById('name').textContent = "You're"; verb.textContent = 'out';
+    note.innerHTML = 'seconds since the last accident. That was you.';
+  }
+  const W = innerWidth, H = innerHeight, m = Math.min(W, H), sx = W > H ? 1.55 : 1, sy = W > H ? 1 : 1.6;
+  const ring = (n, o, i, seed, fill, extra = '') => `<polygon points="${burst(n, o * m, i * m, seed, .3, sx, sy)}" fill="${fill}" ${extra}/>`;
+  const at = (x, y, r, k, art) => `<g transform="translate(${x * W} ${y * H}) rotate(${r}) scale(${k * m / 1080})">${art}</g>`;
+  const eyeball = lean => `<ellipse rx="44" ry="54" fill="${CREAM}" stroke="${INK}" stroke-width="10"/><circle cx="${lean * 22}" cy="24" r="10" fill="${INK}"/>`;
+  const line = `stroke="${INK}" stroke-width="${m * .013}" stroke-linejoin="round"`;
+  const k = W > H ? 1 : 1.9;
+  boom.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  boom.innerHTML = `<g transform="translate(${W / 2} ${H / 2})">
+      <g transform="translate(${m * .025} ${m * .03})">${ring(19, .74, .5, 11, INK)}</g>
+      ${ring(19, .74, .5, 11, MUSTARD, line)}${ring(17, .56, .41, 23, INK)}</g>` +
+    // What is left of the bomb: boots, a glove, and two eyes still looking at you.
+    at(W > H ? .07 : .17, W > H ? .17 : .2, -38, 1.9 * k, boot(-18, 0)) + at(W > H ? .945 : .85, W > H ? .42 : .74, 40, 1.9 * k, boot(18, 0, 0, -1)) +
+    at(W > H ? .08 : .13, W > H ? .86 : .74, -30, 2 * k, glove(0, 0, 0, 'open')) + at(W > H ? .8 : .62, W > H ? .085 : .11, 0, 1.5 * k, eyeball(-.5)) + at(W > H ? .9 : .87, W > H ? .13 : .09, 0, 1.5 * k, eyeball(-.8));
+  document.fonts.load('900 99px Archivo').then(() => {
+    fit(document.getElementById('name'), H * (W > H ? .5 : .3));
+    if (H > W) { verb.style.display = 'inline-block'; fit(verb, H * .15); }
+  });
+</script>
+</body></html>

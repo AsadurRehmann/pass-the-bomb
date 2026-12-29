@@ -1,0 +1,214 @@
+# Pass the Bomb
+
+A live party game for a university class. Players scan a QR code on the projector, enter a nickname and join a room. One phone holds the bomb. The holder finishes a tiny funny task, then picks who gets the bomb next. A hidden fuse explodes at a random time and whoever is holding is out. Last player wins.
+
+Target: 40 players in one room, on their own phones, on campus Wi-Fi or mobile data.
+
+Items marked **(default)** were chosen while writing this file, not specified by the owner. Change them freely, and update this file when you do.
+
+## Scope
+
+Version 1 is only what is described here, including the sound and the host stats panel the owner asked for later. No accounts, no chat, no extra features: no leaderboards, power-ups, avatars, settings pages, analytics or extra tasks. If something seems missing, ask before adding it.
+
+## Game rules
+
+1. The host opens a room. The projector shows a QR code and a short room code.
+2. Players join with a nickname. Joining closes when the host starts the game.
+3. Each round, a random living player gets the bomb and a fuse of random length is set.
+4. The holder does one random task (3 to 5 seconds), then picks a living, connected player. Passing does **not** reset the fuse.
+5. When the fuse fires, the current holder is out, even mid-task or while choosing.
+6. After a short pause for the explosion, the next round starts. The last living player wins.
+7. If the holder disconnects or holds too long, the bomb moves to a random living, connected player.
+8. Eliminated players spectate on their phones.
+
+Starting values **(default)**, kept together in one constants file:
+
+| Constant | Value | Reason |
+| --- | --- | --- |
+| Fuse | 10 to 20 s | 40 players means 39 rounds. At about 18 s per round that is already around 12 minutes. |
+| Hold limit | 8 s per hold | Longer than a normal task and choice, so stalling is never the clever move. |
+| Explosion pause | 3 s | Long enough for the room to react. |
+| Nickname | 1 to 12 characters | Must be readable on the projector with 40 players. |
+
+A player who is disconnected cannot be targeted. They can reconnect to the same seat, but if they are still gone when the round ends, they are out **(default)**. Without this the game could never finish.
+
+If the fuse fires while the holder is the only player still connected, the holder wins **(default)**. Otherwise one of the last two could win by switching their phone off.
+
+## Tasks for version 1
+
+- **Runaway button:** catch a Pass button that dodges the finger. It slips away two or three times, then tires out, so it is always catchable.
+- **Stroop trap:** a colour word printed in a different ink colour. Tap what the prompt asks for. Use colours that are distinguishable with common colour blindness.
+- **Terms and Conditions:** scroll through absurd terms to find a tiny "I agree" button. It may look tiny, but its touch area must still be usable.
+
+Every task shares one small interface (`seed` in, `onDone` out), so the holding screen does not know which task it is showing. Tasks are dealt at random by the server. A wrong move shakes the screen and restarts the task while the fuse keeps burning. It never eliminates a player by itself. The server only hears about the pass, so it trusts the phone that the task was done. Tasks must work one-handed on a 360 px wide phone.
+
+## Screens
+
+**Projector (host):** lobby with QR, live circle of players, bomb flying between them, explosion, winner.
+
+**Phone:** join, waiting, holding the bomb with a task, choose target, eliminated, spectating.
+
+Both views also need a visible reconnecting state. The projector must stay readable from the back row with 40 names in the circle.
+
+## Stack
+
+- Frontend: React, TypeScript (strict), Vite. One app with a host route and a player route.
+- Backend: AWS CDK in TypeScript, region `ap-south-1`. API Gateway WebSocket, Lambda, DynamoDB, SQS delayed messages, S3, and CloudFront once the account is verified.
+- Tests: Vitest **(default)**.
+
+Layout **(default)**, one npm package:
+
+```
+shared/   WebSocket message types and constants, used by web and server
+server/   game.ts       the rules, pure functions, no I/O
+          service.ts    connects the rules to a store, timers and sockets through interfaces
+          ws-server.ts  local stand-in for AWS: memory, setTimeout, ws
+          bots.ts       pretend players, ordinary WebSocket clients
+          aws/          Lambda handlers, the DynamoDB store and the site server
+          simulate.ts   plays a whole game with bots against any server
+web/      React app. #host is the projector, #KTMW is a phone in room KTMW
+design/   the original mock screens and the screenshot scripts
+infra/    app.ts (the CDK stack) and run.ts (deploy and destroy)
+```
+
+| Command | Does |
+| --- | --- |
+| `npm run dev` | Game server and web app. Prints the projector and phone addresses |
+| `npm run bots -- KTMW 12` | Adds 12 bots to a room (the dev lobby also has a button) |
+| `npm test` | All tests, including 40 bots playing a full game |
+| `npm run build` | Type check and build the web app |
+| `npm run aws:preview` | Writes the CloudFormation template to `cdk.out/` without touching AWS |
+| `npm run aws:deploy` | Builds and deploys everything |
+| `npm run aws:destroy` | Deletes everything the deploy made |
+| `npm run simulate -- wss://HOST/ws 40` | A full game with 40 bots, about 12 minutes, with a report |
+
+Node runs the server's TypeScript directly, so imports need the `.ts` ending and types that vanish (no enums).
+
+### On AWS
+
+- **The site:** AWS will not let this account use CloudFront until Support verifies it. Until then an HTTP API and a small Lambda (`server/aws/site.ts`) serve the files from the private bucket, and the build is given the game server's address.
+- Once verified, `npm run aws:deploy -- --cdn` switches to CloudFront, which also passes `/ws` to API Gateway. The link and QR code change then.
+- We do not use `cdk bootstrap`: it would leave an admin role in the account. The stack deploys with your own login, and `run.ts` makes one private bucket for the Lambda code.
+- Each Lambda has its own role, limited to this table, this queue, its own log and this API. Never attach AWS managed policies.
+- Limits: 100 messages per second (burst 200) from phones and 2,000 for the whole API. The second one also counts what the server sends, and one pass is 41 messages. Also a request ceiling on DynamoDB.
+- Lobby changes are gathered for 250 ms before everyone is told, because 40 people joining at once would otherwise be 1,600 messages.
+- Limits for the site: 200 requests per second (burst 500) and at most 150 Lambda runs at once, so page loads can never starve the game.
+- A throttled message is lost, so clients repeat a request after 3 seconds without an answer. Every request must stay safe to repeat.
+
+Prefer platform features over new dependencies.
+
+## Server rules (do not break these)
+
+**The server owns all game state.** Clients send intents (`join`, `start`, `pass`) and render what the server sends. A client never decides who holds the bomb, who is out or who won. Validate every incoming message.
+
+**The fuse is secret.** Never send its length, deadline or any hint to a client, including the projector. Do not log it in the browser or fake a countdown.
+
+**One room, one DynamoDB item (default).** It contains `phase`, `roundId`, `passSeq`, `holderId`, `version` and a map of players. Forty players fit easily, and every rule can then be enforced by one atomic conditional write. A separate item maps `connectionId` to room and player. Use TTL to clean up.
+
+**Only the current holder can pass.** `game.ts` checks the rule, then `saveRoom` writes only if `version` is unchanged since the read. After losing that race the rule runs again on the new room, so a stale pass is refused. In DynamoDB, `saveRoom` must be one conditional write on `version`. A pass requires all of:
+- `phase` is live
+- `holderId` is the sender, identified from the connection and never from the message body
+- `roundId` and `passSeq` match the message
+- the target is alive, connected and not the sender
+
+It sets the new holder and increments `passSeq` and `version`. A refused pass just sends that player the current state. Never read, check in code, then write unconditionally.
+
+**Stale timers are ignored.** SQS messages carry identifiers, and the handler applies them with a conditional write:
+- Fuse: `{ roomId, roundId }` explodes only if that round is still live. The victim is whoever the room item says is holding at that moment.
+- Hold limit: `{ roomId, roundId, passSeq }` moves the bomb only if that exact hold is still current.
+- Next round: `{ roomId, roundId }` starts a round only if that round has just exploded.
+
+A failed condition here is normal. Treat it as success so SQS does not retry.
+
+**SQS details**
+- Use a standard queue. FIFO queues do not support a delay per message.
+- Delivery can be late or duplicated, so handlers must be idempotent.
+- Use batch size 1 and no batching window, so timers fire promptly.
+- **A timer can still go missing**, and a round without a fuse would never end. So the room also stores when it is due (`dueAt`, secret, never in a snapshot), and every keepalive runs `catchUp`, which does whatever is more than 1 second overdue.
+- Seen on AWS: a whole batch of timers held back for up to 30 seconds, with no error, in two 40-bot games. The projector therefore pings every 2 seconds during a game, so a late fuse goes off within about 3 seconds.
+- Queue the timer *before* the state write that makes it valid. An orphan message is harmless, but a live round without a fuse is stuck forever.
+
+**Connections**
+- `$disconnect` is best effort and can be late or missing. The hold limit is the real safety net.
+- A `410 Gone` when sending means that player is disconnected. Handle it the same way as `$disconnect`.
+- An old connection closing must not disconnect a player who has already reconnected on a new one. Compare `connectionId`.
+- Phones lock and Wi-Fi drops. The client reconnects with backoff and reclaims its seat using a random secret kept in browser storage. The host reclaims its room the same way.
+- API Gateway closes idle connections after 10 minutes, so send a small keepalive.
+
+**Broadcasts**
+- Write state first, then broadcast. Send to all connections in parallel, and never let one dead phone block the rest.
+- Send a full public snapshot with `version`. Clients drop anything older than what they have, because arrival order is not guaranteed.
+- Never include secrets, connection IDs or fuse data in a snapshot.
+
+**Before class:** check the account's Lambda concurrency quota in `ap-south-1`. New accounts can have a very low limit, and 40 people scan the QR code at once.
+
+## Design
+
+**The bar: it must not look like a generic AI-generated app.** If a screen could belong to any other product after swapping the text, redo it.
+
+### Direction (chosen by the owner)
+
+A loud 1950s factory safety poster come to life. The visual reference is `design/`: static mock screens, all artwork, and screenshots in `design/shots/`. Port from there and do not reinvent it. Run `npm run shoot` in `design/` to redo the screenshots, and `npm run shoot:app` for every screen of the real app with a pretend server.
+
+| Name | Hex | Use |
+| --- | --- | --- |
+| Paper cream | `#f3e6c8` | Paper ground, poster lettering |
+| Ink black | `#16120e` | Outlines, offset shadows, players who are out |
+| Signal red | `#d3261a` | Danger: the phone holding the bomb, the player being thrown to |
+| Mustard | `#e9a91c` | Buttons, second ground colour |
+
+- **Type:** Archivo only, self-hosted. Headlines at weight 900 and width 62%, uppercase. Everything else, including names, in sentence case at normal or slightly narrow width.
+- **Shapes:** thick ink outlines, hard offset shadows with no blur, square corners, fine paper grain over everything.
+- **Art:** all drawn by us as SVG and CSS in one file. No stock art, icon sets or image generators.
+- **The bomb is a character** with five moods: smug, uneasy, worried, panicking, screaming. Mood follows **time since the round started, never time left**. The last mood must arrive before the shortest possible fuse ends, so it never means "about to blow". Keep the fuse drawn at a constant length for the same reason.
+- **At rest, the bomb stands just inside the plate next to the holder's ray**, so it never covers their name.
+- **The sunburst is the circle of players.** Each player is one ray with their name on it. A ray burns black when they are out and turns red when the bomb is coming to them.
+- **State is obvious at a glance.** The whole phone turns red when you get the bomb.
+- **Long names must fit.** Test every screen with a 12-character name and at 360 px wide.
+
+### Do not use
+
+- Purple or blue gradients, glassmorphism, glows, blurred blobs
+- Near-black backgrounds with one neon accent. Our cream is poster paper: never pair it with a serif or terracotta
+- Generic hero text, such as "Welcome to the ultimate party game"
+- Grids of identical rounded cards with soft grey shadows
+- Default component-library looks, Inter or system fonts as the visual identity
+- Emoji as icons or artwork, including 💣 and 💥
+- Small all-caps labels above headings, "→" on buttons, one highlighted word in a headline
+- Fade-and-slide-up entrances on everything, confetti libraries
+
+### Motion
+
+Motion explains the game: the bomb flies from one player to the next, then explodes. The holder's lob is always the same length and speed. The explosion shakes the screen, then a stamp marks the player out. Animate `transform` and `opacity` only and test on a mid-range Android phone. Respect `prefers-reduced-motion`. The bomb must not visibly speed up near the end, because that would leak the fuse.
+
+### Sound
+
+- Everything is generated in `web/src/sound.ts` with the Web Audio API. No audio files.
+- **Ticking follows the bomb's mood, so time since the round started, never time left.** It stays level from the last mood on, for the same reason as the face.
+- The projector ticks and booms. A phone only ticks while it holds the bomb, and only booms when it is the one that blew up. Forty phones at once would be mush.
+- Browsers block sound until a tap. The first tap or key press anywhere turns it on; until then the projector shows a crossed-out speaker and phones say "Tap anywhere for sound". Never queue sounds while blocked.
+
+### Host stats panel
+
+A small corner panel on the projector, closed by default: players connected, passes made (counted by the server, without forced moves) and the round trip to the server. It shows the same pings that catch late timers. Names on the rays keep clear of it.
+
+### Words
+
+Short, dry and specific, in sentence case. Say what to do: "Pick your victim", not "Select a player to continue". Errors say what happened and what to do next. No exclamation marks on routine text and no "Oops!".
+
+### Usability floor
+
+- Touch targets at least 44 px, apart from the visual joke in the Terms task
+- Text inputs at least 16 px, so iOS does not zoom
+- Use `dvh` and safe-area insets, and stop pull-to-refresh and accidental text selection during play
+- Never rely on colour alone, except where the Stroop task is testing colour
+- Choosing among 39 names must be quick on a small phone
+
+## Working in this repo
+
+- Read this file first. If a request conflicts with it, say so.
+- Build in thin slices that can be played end to end, starting with join, pass and explode using plain screens.
+- Write tests first for the game rules, especially: pass by a non-holder, double pass, pass racing the fuse, stale or duplicate fuse, holder disconnect, hold limit, reconnect, and two players left.
+- Look at every UI change in a browser at phone size and at 1920x1080 before calling it done.
+- Before class use, run a simulated game with 40 WebSocket clients.
+- Ask before deploying, or before creating or deleting AWS resources. Never commit credentials.

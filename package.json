@@ -1,0 +1,48 @@
+{
+  "name": "pass-the-bomb",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "node server/local.ts",
+    "bots": "node server/bots.ts",
+    "test": "vitest run",
+    "check": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build web",
+    "simulate": "node server/simulate.ts",
+    "aws:preview": "cdk synth --quiet && echo Written to cdk.out/PassTheBomb.template.json",
+    "aws:deploy": "node infra/run.ts deploy",
+    "aws:destroy": "node infra/run.ts destroy"
+  },
+  "dependencies": {
+    "@aws-sdk/client-apigatewaymanagementapi": "^3.1199.0",
+    "@aws-sdk/client-dynamodb": "^3.1199.0",
+    "@aws-sdk/client-s3": "^3.1199.0",
+    "@aws-sdk/client-sqs": "^3.1199.0",
+    "@aws-sdk/lib-dynamodb": "^3.1199.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.166",
+    "@types/node": "^26.6.12",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.4.0",
+    "aws-cdk": "^2.1153.0",
+    "aws-cdk-lib": "^2.280.0",
+    "constructs": "^10.8.1",
+    "dynalite": "^4.0.0",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

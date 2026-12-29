@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mock: host lobby</title>
+<link rel="stylesheet" href="poster.css">
+<style>
+  .slab, .slab-edge { position: absolute; inset: 0 auto 0 0; width: 65vw; background: var(--red); clip-path: polygon(0 0, 100% 0, 87% 100%, 0 100%); }
+  .slab-edge { width: 66.4vw; background: var(--ink); }
+  h1 { position: absolute; left: 3.2vw; top: 5vh; font-size: 20.5vh; }
+  h1 span { display: block; }
+  .join { position: absolute; left: 3.2vw; bottom: 5vh; display: flex; align-items: end; gap: 2vw; }
+  .qr { width: 36vh; border: .9vh solid var(--ink); box-shadow: 1.6vh 1.6vh 0 var(--ink); }
+  .how { color: var(--cream); font-size: 3.1vh; line-height: 1.2; } .how b { display: block; margin-top: .06em; }
+  .code { font-size: 13vh; color: var(--mustard); }
+  .hero { position: absolute; left: 37.5vw; bottom: 5vh; width: 57vh; --boot: var(--mustard); }
+  .shift { position: absolute; right: 3vw; top: 5vh; bottom: 5vh; width: 30vw; display: flex; flex-direction: column; }
+  .shift h2 { font-size: 8.4vh; border-bottom: 1vh solid var(--ink); padding-bottom: 1.2vh; }
+  .shift ol { flex: 1; list-style: none; padding: 1.6vh 0 0; columns: 2; column-gap: 2vw; column-fill: auto; min-height: 0; }
+  .shift li { font-size: 3.5vh; font-weight: 800; font-stretch: 75%; line-height: 1; height: 3.62vh; white-space: nowrap; }
+  .shift li:last-child { color: var(--red); }
+  .press { font-size: 7.6vh; align-self: stretch; }
+  @media (max-aspect-ratio: 1/1) {
+    html, body { height: auto; } body { overflow: hidden auto; padding-bottom: 96px; }
+    .slab { width: 100%; height: 565px; bottom: auto; clip-path: polygon(0 0, 100% 0, 100% 91%, 0 100%); }
+    .slab-edge { width: 100%; height: 577px; bottom: auto; clip-path: polygon(0 0, 100% 0, 100% 91%, 0 100%); }
+    h1 { left: 20px; top: 22px; font-size: 21vw; }
+    .join { left: 20px; top: 322px; bottom: auto; gap: 16px; }
+    .qr { width: 168px; border-width: 5px; box-shadow: 7px 7px 0 var(--ink); }
+    .how { font-size: 16px; } .code { font-size: min(62px, 15.4vw); }
+    .hero { left: auto; right: 2px; top: 212px; bottom: auto; width: 162px; }
+    .shift { position: static; width: auto; margin: 592px 20px 24px; }
+    .shift h2 { font-size: 44px; border-width: 6px; padding-bottom: 6px; }
+    .shift ol { padding: 10px 0 18px; columns: auto; display: grid; grid-template-columns: 1fr 1fr; } .shift li { font-size: 21px; height: 25px; }
+    .press { font-size: 40px; position: fixed; left: 20px; right: 26px; bottom: 20px; }
+    body::before { content: ''; position: fixed; inset: auto 0 0; height: 96px; background: var(--red); border-top: 6px solid var(--ink); }
+  }
+</style>
+<body>
+<div class="slab-edge"></div><div class="slab"></div>
+<h1 class="shout cut"><span>Somebody</span><span>has to</span><span>hold it</span></h1>
+<div class="hero" data-bomb="0 point"></div>
+<div class="join">
+  <div class="qr" data-qr></div>
+  <p class="how">Scan to clock in,<br>or use this code<br>at example.com<b class="shout code">KTMW</b></p>
+</div>
+<section class="shift">
+  <h2 class="shout"><span id="n"></span> on shift</h2>
+  <ol id="names"></ol>
+  <button class="press">Light the fuse</button>
+</section>
+<script src="qr.js"></script><script src="art.js"></script>
+<script>
+  const here = NAMES.slice(0, 33);
+  n.textContent = here.length;
+  names.innerHTML = here.map(x => `<li>${x}</li>`).join('');
+</script>
+</body></html>
