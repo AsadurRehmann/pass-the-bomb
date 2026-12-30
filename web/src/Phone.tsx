@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { MAX_PLAYERS, NAME_MAX } from '../../shared/constants.ts';
 import type { ErrorCode } from '../../shared/messages.ts';
 import { boot } from './art.ts';
-import { AfterBlast, Explosion, rays, Winner } from './endings.tsx';
+import { AfterBlast, Explosion, rays, whyStopped, Winner } from './endings.tsx';
 import { Lobby } from './Lobby.tsx';
 import { useGame, type Seen } from './net.ts';
 import { aliveCount, Art, Bomb, Fit, letters, nameOf, Reconnecting, reducedMotion, shake, useMood, useSize } from './parts.tsx';
@@ -23,7 +23,7 @@ const ERRORS: Partial<Record<ErrorCode, string>> = {
 // pending is someone who has asked to join but is not in yet. It names the room
 // because this page may still be connected to the previous one.
 export function Phone({ room, name, pending, onJoin }: { room: string; name: string; pending: Pending | null; onJoin: (pending: Pending | null) => void }) {
-  // Without a big screen, the players' own pings catch timers that AWS holds back.
+  // Without a big screen, the players' own pings catch timers that go missing.
   const [pingEvery, setPingEvery] = useState<number>();
   const { state, me, error, online, replaced, send, clearError } = useGame('player', room, pingEvery);
   const watching = state && !state.bigScreen && (state.phase === 'live' || state.phase === 'exploded');
@@ -69,7 +69,7 @@ function Playing({ state, me, send }: { state: Seen; me: string } & Pick<ReturnT
       const next = hosting ? <button className="press" onClick={() => send({ type: 'again' })}>Play again</button> : host && <p>{host} can start another game.</p>;
       return won
         ? <Winner name="You" verb="win" note="Employee of the month. Still has both hands.">{next}</Winner>
-        : <Winner name={nameOf(state, state.winnerId) || 'Nobody'} verb="wins" note="Your boots are at reception.">{next}</Winner>;
+        : <Winner name={nameOf(state, state.winnerId) || 'Nobody'} verb="wins" note={whyStopped(state, false) ?? 'Your boots are at reception.'}>{next}</Winner>;
     }
   }
 }

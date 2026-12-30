@@ -11,7 +11,7 @@ const dir = fileURLToPath(new URL('./shots/app/', import.meta.url));
 mkdirSync(dir, { recursive: true });
 const NAMES = 'Bartholomew Mo WWWWWWWWWWWW Priya Christopher Zed Aaliyah Tom Maximiliano Ines Oluwaseun Kai Montgomerie Bea Alexandrina Raj Konstantinos Yu Persephone Al Guinevere Sam Wilhelmina Jo Evangeline Max Theodora Eli Balthazar Nia Cassiopeia Lee Fitzwilliam Uma Marguerite Dev Thaddeus Ana Ignatius Viv'.split(' ').map(n => n.slice(0, 12));
 const people = (n, out = []) => NAMES.slice(0, n).map((name, i) => ({ id: `p${i}`, name, alive: !out.includes(i), connected: i !== 9 }));
-const snap = (phase, players, over = {}) => ({ type: 'state', version: 1, roomId: 'KTMW', phase, players, roundId: 'r', passSeq: 4, passes: 131, holderId: null, move: 'pass', fromId: null, task: null, elapsedMs: 0, victimId: null, goneIds: [], winnerId: null, bigScreen: true, hostId: null, ...over });
+const snap = (phase, players, over = {}) => ({ type: 'state', version: 1, roomId: 'KTMW', phase, players, roundId: 'r', passSeq: 4, passes: 131, holderId: null, move: 'pass', fromId: null, task: null, elapsedMs: 0, victimId: null, goneIds: [], winnerId: null, stopped: null, bigScreen: true, hostId: null, ...over });
 // The same moments when a player hosts and there is no big screen. p0 hosts.
 const party = state => ({ ...state, bigScreen: false, hostId: 'p0' });
 const some = [3, 7, 11, 12, 20, 21, 30, 33];
@@ -58,6 +58,8 @@ const scenes = {
   'host-out-wide': { state: snap('exploded', people(40, some), { victimId: 'p2' }) },
   'host-out-still': { state: snap('exploded', people(40, some), { victimId: 'p0' }), still: true },
   'host-winner': { state: snap('over', people(40, some), { winnerId: 'p0' }) },
+  'host-stopped': { state: snap('over', people(40, some), { stopped: 'no-host' }) },
+  'host-too-long': { state: snap('over', people(40, some), { stopped: 'too-long' }) },
   'host-winner-short': { state: snap('over', people(40, some), { winnerId: 'p1' }), stats: true },
   'host-offline': { state: live(12, 3, 2), drop: true },
   'phone-join': { me: null },
@@ -73,6 +75,7 @@ const scenes = {
   'phone-other-out': { me: 1, state: snap('exploded', people(40, some), { victimId: 'p2' }) },
   'phone-spectate': { me: 3, state: live(40, 0, 1) },
   'phone-win': { me: 1, state: snap('over', people(40, some), { winnerId: 'p1' }) },
+  'phone-stopped': { me: 3, state: snap('over', people(40, some), { stopped: 'no-host' }) },
   'phone-lose': { me: 3, state: snap('over', people(40, some), { winnerId: 'p2' }) },
   'phone-offline': { me: 2, state: live(40, 0, 2), drop: true },
 };

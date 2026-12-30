@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CREAM, INK, MUSTARD, RED } from './art.ts';
-import { AfterBlast, Explosion, Winner } from './endings.tsx';
+import { AfterBlast, Explosion, whyStopped, Winner } from './endings.tsx';
 import { forgetHostRoom, useGame, type Seen } from './net.ts';
 import { Lobby } from './Lobby.tsx';
 import { Stats, statsSize } from './Stats.tsx';
@@ -11,8 +11,8 @@ const FLIGHT_MS = 800;
 
 export function Host() {
   const [stats, setStats] = useState(false);
-  // AWS sometimes holds a timer back. Every ping makes the server look for
-  // overdue ones, so ping often during a game.
+  // A timer can go missing. Every ping makes the server look for overdue ones,
+  // so ping often during a game.
   const [playing, setPlaying] = useState(false);
   const { state, online, replaced, send, pingMs } = useGame('host', '', stats || playing ? 2000 : undefined);
   const nowPlaying = state?.phase === 'live' || state?.phase === 'exploded';
@@ -25,7 +25,7 @@ export function Host() {
       {state.phase === 'live' && <Floor state={state} stats={stats} />}
       {state.phase === 'exploded' && <Explosion key={state.roundId} loud name={nameOf(state, state.victimId)} verb="is out" note={<AfterBlast state={state} />} />}
       {state.phase === 'over' && (
-        <Winner name={nameOf(state, state.winnerId) || 'Nobody'} verb="wins" note={state.winnerId ? 'Employee of the month. Still has both hands.' : 'Everyone left the building.'}>
+        <Winner name={nameOf(state, state.winnerId) || 'Nobody'} verb="wins" note={state.winnerId ? 'Employee of the month. Still has both hands.' : whyStopped(state, true) ?? 'Everyone left the building.'}>
           <button className="press" onClick={() => { forgetHostRoom(); location.reload(); }}>Open a new room</button>
         </Winner>
       )}

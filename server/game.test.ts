@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as game from './game.ts';
 import type { Result, Room, Timer, World } from './game.ts';
-import { HOST_GRACE_MS } from '../shared/constants.ts';
+import { HOST_GRACE_MS, MAX_TIMERS, SCREEN_GRACE_MS } from '../shared/constants.ts';
 
 let ids = 0;
 const world = (over: Partial<World> = {}): World => ({ now: 1000, random: () => 0, newId: () => `id${++ids}`, settings: game.SETTINGS, ...over });
@@ -397,5 +397,113 @@ describe('a host who plays', () => {
     const seen = JSON.stringify(game.toSnapshot(room, 123_456));
     expect(seen).not.toContain(String(room.dueAt));
     expect(seen).not.toMatch(/due|fuse|secret|gone[A-Z]?t/i);
+  });
+});
+
+// Our timers start each other: fuse, next round, fuse. AWS would stop such a
+// chain after 16 runs, so its protection is off and these are ours.
+describe('the chain of timers always stops', () => {
+  const screenGone = (room: Room, now = 1000) => ok(game.disconnect(room, 'c-host', world({ now })));
+  const played = () => { // two rounds in, with every kind of timer left over from before
+    const { room, fuse, hold } = live('Ann', 'Bob', 'Cat', 'Dan');
+    const boom = ok(fire(room, fuse));
+    return { room: ok(fire(boom.room, boom.timers[0]!)).room, old: [fuse, hold, ...boom.timers] };
+  };
+
+  it('drops every old timer without sending another', () => {
+    const { room, old } = played();
+    expect(old.map(t => t.type)).toEqual(['fuse', 'hold', 'next']);
+    for (const timer of old) expect(fire(room, timer)).toEqual({ ok: false, code: 'ignored' });
+  });
+
+  it('drops every timer once the game is over, or back in the lobby', () => {
+    const { room, old } = played();
+    const now: Timer[] = [...old, ...(['fuse', 'next'] as const).map(type => ({ type, roomId: 'TEST', roundId: room.roundId!, delayMs: 0 })), { type: 'hold', roomId: 'TEST', roundId: room.roundId!, passSeq: room.passSeq, delayMs: 0 }];
+    const over: Room = { ...room, phase: 'over' };
+    for (const timer of now) for (const r of [over, ok(game.again(over)).room]) expect(fire(r, timer).ok).toBe(false);
+    expect(game.catchUp(over, world({ now: 1e12 })).ok).toBe(false);
+  });
+
+  it('sends at most a fuse, a hold and a next for each step', () => {
+    let { room, timers } = live('Ann', 'Bob', 'Cat', 'Dan') as { room: Room; timers: Timer[] };
+    let sent = timers.length;
+    for (let i = 0; i < 20 && room.phase !== 'over'; i++) {
+      const result = ok(fire(room, timers.find(t => t.type !== 'hold')!));
+      ({ room, timers } = result);
+      sent += timers.length;
+    }
+    expect(room.phase).toBe('over');
+    expect(sent).toBe(3 * 3); // three rounds
+    expect(room.timers).toBe(sent);
+  });
+
+  it('ends the game at the cap, and sends nothing more', () => {
+    const { room } = live('Ann', 'Bob', 'Cat');
+    const near = { ...room, timers: MAX_TIMERS - 1 };
+    const last = ok(passTo(near, 'Ann', 'Bob'));
+    expect(last.room.phase).toBe('live');
+    expect(last.timers).toHaveLength(1);
+    const capped = ok(passTo(last.room, 'Bob', 'Ann'));
+    expect(capped.timers).toEqual([]);
+    expect(capped.room).toMatchObject({ phase: 'over', winnerId: null, stopped: 'too-long' });
+    for (const timer of last.timers) expect(fire(capped.room, timer).ok).toBe(false);
+  });
+
+  it('counts from nothing again in the next game', () => {
+    const { room } = live('Ann', 'Bob', 'Cat');
+    const over = ok(passTo({ ...room, timers: MAX_TIMERS }, 'Ann', 'Bob')).room;
+    const next = ok(game.start(ok(game.again(over)).room, world())).room;
+    expect(next).toMatchObject({ phase: 'live', stopped: null, timers: 2 });
+  });
+
+  it('leaves plenty of room for the longest fair game', () => {
+    // 39 rounds of 20 seconds, with a pass every 2 seconds, faster than any task.
+    expect(39 * (2 + 20 / 2)).toBeLessThan(MAX_TIMERS / 2);
+  });
+
+  it('plays on while the big screen refreshes', () => {
+    const { room, timers } = screenGone(live('Ann', 'Bob', 'Cat').room);
+    expect(timers).toMatchObject([{ type: 'screen', delayMs: SCREEN_GRACE_MS }]);
+    expect(room.phase).toBe('live');
+    const back = ok(game.reclaimHost(room, 'c-host2', room.hostSecret)).room;
+    expect(fire(back, timers[0]!).ok).toBe(false);
+    expect(ok(game.catchUp(back, world({ now: 1000 + 10 * SCREEN_GRACE_MS }))).room.stopped).toBeNull();
+  });
+
+  it('ends the game when the big screen stays away', () => {
+    const { room, timers } = screenGone(live('Ann', 'Bob', 'Cat').room);
+    const over = ok(fire(room, timers[0]!));
+    expect(over.room).toMatchObject({ phase: 'over', winnerId: null, holderId: null, stopped: 'no-host' });
+    expect(over.timers).toEqual([]);
+    expect(game.toSnapshot(over.room, 0).stopped).toBe('no-host');
+  });
+
+  it('ends it even if that timer is lost, but not early', () => {
+    const { room } = screenGone(live('Ann', 'Bob', 'Cat').room);
+    const steady = { ...room, dueAt: 1e9, holdStartedAt: 1e9 };
+    expect(game.catchUp(steady, world({ now: 1000 + SCREEN_GRACE_MS + 999 })).ok).toBe(false);
+    expect(ok(game.catchUp(steady, world({ now: 1000 + SCREEN_GRACE_MS + 1000 }))).room.stopped).toBe('no-host');
+  });
+
+  it('starts the minute again if the big screen leaves twice', () => {
+    const first = screenGone(live('Ann', 'Bob', 'Cat').room, 1000);
+    const back = ok(game.reclaimHost(first.room, 'c-host', first.room.hostSecret)).room;
+    const second = screenGone(back, 30_000);
+    expect(fire(second.room, first.timers[0]!).ok).toBe(false);
+    expect(ok(fire(second.room, second.timers[0]!)).room.phase).toBe('over');
+  });
+
+  it('needs no timer for a big screen that leaves the lobby or a finished game', () => {
+    expect(screenGone(lobby('Ann', 'Bob')).timers).toEqual([]);
+    expect(screenGone({ ...live('Ann', 'Bob').room, phase: 'over' }).timers).toEqual([]);
+  });
+
+  it('never ends a game because a host who plays has left', () => {
+    let room = ok(game.createPlayingRoom('TEST', 'c-Ann', 'Ann', world())).room;
+    for (const name of ['Bob', 'Cat']) room = ok(game.join(room, `c-${name}`, name, world())).room;
+    const left = ok(game.disconnect(ok(game.start(room, world())).room, 'c-Ann', world()));
+    expect(left.timers.map(t => t.type)).not.toContain('screen');
+    const later = ok(game.catchUp({ ...left.room, dueAt: 1e9, holdStartedAt: 1e9 }, world({ now: 1000 + 10 * SCREEN_GRACE_MS }))).room;
+    expect(later).toMatchObject({ phase: 'live', stopped: null }); // someone stood in
   });
 });

@@ -1,7 +1,7 @@
 // The rules of the game. Pure functions only: no sockets, timers, storage or
 // AWS. Each one takes a room and returns the next room, or says why not.
 import type { ErrorCode, Phase, Snapshot, TaskKind } from '../shared/messages.ts';
-import { EXPLOSION_PAUSE_MS, FUSE_MAX_S, FUSE_MIN_S, HOST_GRACE_MS, HOLD_LIMIT_MS, MAX_PLAYERS, NAME_MAX } from '../shared/constants.ts';
+import { EXPLOSION_PAUSE_MS, FUSE_MAX_S, FUSE_MIN_S, HOST_GRACE_MS, HOLD_LIMIT_MS, MAX_PLAYERS, MAX_TIMERS, NAME_MAX, SCREEN_GRACE_MS } from '../shared/constants.ts';
 
 export type Player = { id: string; name: string; secret: string; connId: string | null; alive: boolean };
 
@@ -10,6 +10,7 @@ export type Room = {
   version: number;
   hostSecret: string;
   hostConnId: string | null; // the projector
+  hostGoneAt: number | null; // since when the projector has been away
   // When a player hosts instead: whoever created the room, since when they have
   // been away, and who has the controls until they come back.
   creatorId: string | null;
@@ -30,6 +31,8 @@ export type Room = {
   victimId: string | null;
   goneIds: string[];
   winnerId: string | null;
+  stopped: Snapshot['stopped'];
+  timers: number; // sent in this game, for the hard stop
 };
 
 // A message to our future selves. Each one names the moment it belongs to, so
@@ -39,6 +42,7 @@ export type Timer = { roomId: string; roundId: string; delayMs: number } & (
   | { type: 'hold'; passSeq: number }
   | { type: 'next' }
   | { type: 'host'; goneAt: number }
+  | { type: 'screen'; goneAt: number }
 );
 
 export type Settings = { fuseMinS: number; fuseMaxS: number; holdLimitMs: number; explosionPauseMs: number };
@@ -64,19 +68,28 @@ const TASKS: TaskKind[] = ['runaway', 'stroop', 'terms'];
 function change(room: Room, edit: (next: Room) => Timer[] | void): Change {
   const next = structuredClone(room);
   next.version++;
-  const timers = edit(next) ?? [];
+  let timers = edit(next) ?? [];
+  // Our timers start each other, and AWS's protection against endless chains is
+  // off for them. This is the hard stop: at the cap the game ends, whatever the
+  // reason. Rooms saved by an older version have no count yet.
+  next.timers = (next.timers ?? 0) + timers.length;
+  if (next.timers > MAX_TIMERS) {
+    if (isPlaying(next)) finish(next, null, 'too-long');
+    timers = [];
+  }
   return { ok: true, room: next, timers };
 }
 
 const pick = <T>(list: T[], world: World): T | undefined => list[Math.floor(world.random() * list.length)];
 const find = (room: Room, id: string | null) => room.players.find(p => p.id === id);
+const isPlaying = (room: Room) => room.phase === 'live' || room.phase === 'exploded';
 const isHere = (p: Player) => p.alive && p.connId !== null;
 
 export function createRoom(id: string, hostConnId: string | null, world: World): Room {
   return {
-    id, version: 1, hostSecret: world.newId(), hostConnId, creatorId: null, creatorGoneAt: null, standInId: null, phase: 'lobby', players: [],
+    id, version: 1, hostSecret: world.newId(), hostConnId, hostGoneAt: null, creatorId: null, creatorGoneAt: null, standInId: null, phase: 'lobby', players: [],
     roundId: null, passSeq: 0, passes: 0, holderId: null, move: 'start', fromId: null, task: null,
-    roundStartedAt: 0, holdStartedAt: 0, dueAt: 0, victimId: null, goneIds: [], winnerId: null,
+    roundStartedAt: 0, holdStartedAt: 0, dueAt: 0, victimId: null, goneIds: [], winnerId: null, stopped: null, timers: 0,
   };
 }
 
@@ -113,7 +126,7 @@ export function again(room: Room): Result {
   return change(room, next => {
     next.players = next.players.filter(p => p.connId !== null || p.id === next.creatorId);
     for (const p of next.players) p.alive = true;
-    Object.assign(next, { phase: 'lobby', roundId: null, passSeq: 0, passes: 0, holderId: null, move: 'start', fromId: null, task: null, victimId: null, goneIds: [], winnerId: null } satisfies Partial<Room>);
+    Object.assign(next, { phase: 'lobby', roundId: null, passSeq: 0, passes: 0, holderId: null, move: 'start', fromId: null, task: null, victimId: null, goneIds: [], winnerId: null, stopped: null, timers: 0 } satisfies Partial<Room>);
   });
 }
 
@@ -151,7 +164,7 @@ export function rejoin(room: Room, connId: string, playerId: string, secret: str
 
 export function reclaimHost(room: Room, connId: string, secret: string): Result {
   if (room.hostSecret !== secret) return refuse('bad-seat');
-  return change(room, next => { next.hostConnId = connId; });
+  return change(room, next => { next.hostConnId = connId; next.hostGoneAt = null; });
 }
 
 export function start(room: Room, world: World): Result {
@@ -180,7 +193,14 @@ export function pass(room: Room, senderId: string, intent: PassIntent, world: Wo
 // connId is whichever connection closed. If the player already came back on a
 // new one, the old one closing means nothing.
 export function disconnect(room: Room, connId: string, world: World): Result {
-  if (room.hostConnId === connId) return change(room, next => { next.hostConnId = null; });
+  if (room.hostConnId === connId) {
+    return change(room, next => {
+      next.hostConnId = null;
+      next.hostGoneAt = world.now;
+      // A refresh takes a second. A closed projector ends the game.
+      if (isPlaying(next)) return [{ type: 'screen', roomId: next.id, roundId: next.roundId!, goneAt: world.now, delayMs: SCREEN_GRACE_MS }];
+    });
+  }
   const player = room.players.find(p => p.connId === connId);
   if (!player) return IGNORED;
   return change(room, next => {
@@ -201,6 +221,7 @@ export function timerFired(room: Room, timer: Timer, world: World): Result {
     const waiting = room.creatorGoneAt === timer.goneAt && needsHost(room, timer.goneAt + HOST_GRACE_MS);
     return waiting ? change(room, next => { next.standInId = nextStandIn(next); }) : IGNORED;
   }
+  if (timer.type === 'screen') return isPlaying(room) && room.hostGoneAt === timer.goneAt ? stopWithoutScreen(room) : IGNORED;
   if (room.roundId !== timer.roundId) return IGNORED;
   switch (timer.type) {
     case 'fuse':
@@ -215,12 +236,15 @@ export function timerFired(room: Room, timer: Timer, world: World): Result {
   }
 }
 
-// The safety net. A queue can lose a timer, and a round without a fuse would
+const stopWithoutScreen = (room: Room) => change(room, next => finish(next, null, 'no-host'));
+
+// The safety net. A timer can go missing, and a round without a fuse would
 // never end. So every keepalive from anyone also asks: is something overdue?
 const LATE_MS = 1000; // timers that work are never more than a few tenths late
 export function catchUp(room: Room, world: World): Result {
-  const playing = room.phase === 'live' || room.phase === 'exploded';
-  if (playing && world.now >= room.dueAt + LATE_MS) return change(room, next => (next.phase === 'live' ? explode(next, world) : startRound(next, world)));
+  // Not null, and not missing as in a room saved by an older version.
+  if (isPlaying(room) && room.hostGoneAt != null && world.now >= room.hostGoneAt + SCREEN_GRACE_MS + LATE_MS) return stopWithoutScreen(room);
+  if (isPlaying(room) && world.now >= room.dueAt + LATE_MS) return change(room, next => (next.phase === 'live' ? explode(next, world) : startRound(next, world)));
   const stalled = room.phase === 'live' && world.now >= room.holdStartedAt + world.settings.holdLimitMs + LATE_MS;
   if (stalled && candidates(room).length > 0) return change(room, next => forceMove(next, world));
   return needsHost(room, world.now - LATE_MS) ? change(room, next => { next.standInId = nextStandIn(next); }) : IGNORED;
@@ -288,11 +312,12 @@ function explode(room: Room, world: World): Timer[] {
   return [{ type: 'next', roomId: room.id, roundId: room.roundId!, delayMs: world.settings.explosionPauseMs }];
 }
 
-function finish(room: Room, winnerId: string | null): Timer[] {
+function finish(room: Room, winnerId: string | null, stopped: Room['stopped'] = null): Timer[] {
   room.phase = 'over';
   room.holderId = null;
   room.task = null;
   room.winnerId = winnerId;
+  room.stopped = stopped;
   return [];
 }
 
@@ -316,6 +341,7 @@ export function toSnapshot(room: Room, now: number): Snapshot {
     victimId: room.victimId,
     goneIds: room.goneIds,
     winnerId: room.winnerId,
+    stopped: room.stopped ?? null,
     bigScreen: room.creatorId == null,
     hostId: hostPlayer(room)?.id ?? null,
   };

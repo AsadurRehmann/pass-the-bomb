@@ -92,7 +92,7 @@ describe.each(['memory', 'dynamodb'])('races with %s', kind => {
     const { roomId } = t.last('host', 'hosting');
     await Promise.all(Array.from({ length: 40 }, (_, i) => t.say(`p${i}`, { type: 'join', roomId, name: `P${i}` })));
     expect(t.state().players).toHaveLength(40);
-    // Telling everyone about every single join would be 1,600 messages at once.
+    // Telling everyone about every single join would be about 900 messages.
     expect(t.sent()).toBeLessThan(600);
     // Losing a race costs money and time. Forty at once should need a few tries each, not dozens.
     expect(t.saveRoom.mock.calls.length).toBeLessThan(40 * 8);
@@ -161,6 +161,58 @@ describe('connections', () => {
     clock.mockRestore();
     expect(t.state().phase).toBe('over');
     expect(t.state().winnerId).not.toBeNull();
+  });
+
+  // A blocked or expired timer simply never arrives. Whichever kind it is, and
+  // whoever is left to notice, the round must still end and soon.
+  describe.each([
+    ['every fuse', (x: Timer) => x.type === 'fuse'],
+    ['every next round', (x: Timer) => x.type === 'next'],
+    ['every hold', (x: Timer) => x.type === 'hold'],
+    ['all of them', () => true],
+    ['the 17th in a row, like AWS did', (_: Timer, n: number) => n % 17 === 16],
+  ])('with timers missing: %s', (_, missing) => {
+    it.each([['the big screen', ['host']], ['only phones', ['p0', 'p1', 'p2', 'p3', 'p4', 'p5']]])('%s pinging is enough to finish the game', async (_, pinging) => {
+      const t = makeSetup(undefined, 0);
+      await t.startGame('p0', 'p1', 'p2', 'p3', 'p4', 'p5');
+      const clock = vi.spyOn(Date, 'now');
+      const began = Date.now();
+      let now = began, n = 0, roundId = t.state().roundId, roundAt = now, longest = 0;
+      const due: { at: number; timer: Timer }[] = [];
+      const collect = () => { for (const timer of t.timers.splice(0)) if (!missing(timer, n++)) due.push({ at: now + timer.delayMs, timer }); };
+      collect();
+      while (t.state().phase !== 'over' && now < began + 600_000) {
+        clock.mockReturnValue((now += 1000));
+        for (const x of due.filter(d => d.at <= now)) { due.splice(due.indexOf(x), 1); await t.service.onTimer(x.timer); collect(); }
+        if ((now - began) % 2000 < 1000) { for (const c of pinging) await t.say(c, { type: 'ping' }); collect(); }
+        if (t.state().roundId !== roundId) { longest = Math.max(longest, now - roundAt); roundId = t.state().roundId; roundAt = now; }
+      }
+      clock.mockRestore();
+      expect(t.state().phase).toBe('over');
+      expect(t.state().winnerId).not.toBeNull();
+      // Longest fuse and pause, each caught 1 second late by a ping within 2 more.
+      expect(longest).toBeLessThanOrEqual(20_000 + 3_000 + 2 * 3_000);
+    });
+  });
+
+  it('writes and sends nothing for old timers or a room that is gone', async () => {
+    const t = makeSetup();
+    const roomId = await t.startGame('Ann', 'Bob', 'Cat');
+    const old = [...t.timers];
+    await t.service.onTimer(old.find(x => x.type === 'fuse')!);
+    await t.service.onTimer(t.timers.find(x => x.type === 'next')!);
+    const before = { timers: t.timers.length, saves: t.saveRoom.mock.calls.length, sent: t.sent() };
+    for (const x of old) for (const id of [roomId, 'GONE']) await t.service.onTimer({ ...x, roomId: id });
+    expect({ timers: t.timers.length, saves: t.saveRoom.mock.calls.length, sent: t.sent() }).toEqual(before);
+  });
+
+  it('tells the players when the big screen has gone for good', async () => {
+    const t = makeSetup();
+    await t.startGame('Ann', 'Bob', 'Cat');
+    await t.service.onDisconnect('host');
+    expect(t.state('Ann').phase).toBe('live');
+    await t.service.onTimer(t.timers.find(x => x.type === 'screen')!);
+    expect(t.state('Ann')).toMatchObject({ phase: 'over', winnerId: null, stopped: 'no-host' });
   });
 
   it('drops messages with the wrong shape', () => {

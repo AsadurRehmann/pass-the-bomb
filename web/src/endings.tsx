@@ -71,6 +71,12 @@ export function rays(W: number, H: number) {
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%"><path d="${d}" fill="${CREAM}" stroke="${INK}" stroke-width="${Math.min(W, H) * 0.006}"/></svg>`;
 }
 
+// What to say when a game stopped before anyone could win.
+export function whyStopped(state: Seen, onBigScreen: boolean) {
+  if (state.stopped === 'no-host') return onBigScreen ? 'This screen was gone for a minute, so the game stopped.' : 'The big screen was gone for a minute, so the game stopped.';
+  return state.stopped === 'too-long' ? 'This game ran far too long, so the factory shut it down.' : null;
+}
+
 export function AfterBlast({ state }: { state: Seen }) {
   const left = aliveCount(state), gone = state.goneIds.length;
   return <>{left} {left === 1 ? 'worker' : 'workers'} left.{gone > 0 && ` ${gone} walked off the job.`}</>;

@@ -1,6 +1,7 @@
 // Plays one whole game with bots and reports how it went.
 // Usage: npm run simulate -- wss://xxxx.cloudfront.net/ws [players]
 import WebSocket from 'ws';
+import { FUSE_MAX_S } from '../shared/constants.ts';
 import type { ServerMessage, Snapshot } from '../shared/messages.ts';
 import { addBots } from './bots.ts';
 
@@ -43,7 +44,7 @@ host.on('message', data => {
     // can miss a few. The server's log has every one: "A timer was lost".
     const secs = rounds.at(-1)!, late = secs > 20.6 || Math.abs(secs - Math.round(secs)) > 0.25;
     if (late) lateFuses++;
-    if (secs > 24) problems.push(`Round ${rounds.length} ran ${secs.toFixed(1)}s`);
+    if (secs > FUSE_MAX_S + 0.6) problems.push(`Round ${rounds.length} ran ${secs.toFixed(1)}s`);
     console.log(`Round ${rounds.length}: ${secs.toFixed(1)}s${late ? ' (late fuse, caught up)' : ''}`);
     if (m.goneIds.length) problems.push(`${m.goneIds.length} bot(s) lost connection in round ${rounds.length}`);
   }

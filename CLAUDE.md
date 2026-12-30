@@ -20,7 +20,8 @@ Version 1 is only what is described here, including the sound and the host stats
 6. After a short pause for the explosion, the next round starts. The last living player wins.
 7. If the holder disconnects or holds too long, the bomb moves to a random living, connected player.
 8. Eliminated players spectate on their own screens.
-9. When a player hosts, they can press "Play again" after a win: same room, everyone still connected.
+9. If the big screen is gone for 60 seconds during a game, the game stops with no winner. A refresh or a short drop changes nothing. When a player hosts, someone stands in for them instead, and the game goes on.
+10. When a player hosts, they can press "Play again" after a win: same room, everyone still connected.
 
 Starting values **(default)**, kept together in one constants file:
 
@@ -97,7 +98,7 @@ Node runs the server's TypeScript directly, so imports need the `.ts` ending and
 - We do not use `cdk bootstrap`: it would leave an admin role in the account. The stack deploys with your own login, and `run.ts` makes one private bucket for the Lambda code.
 - Each Lambda has its own role, limited to this table, this queue, its own log and this API. Never attach AWS managed policies.
 - Limits: 100 messages per second (burst 200) from phones and 2,000 for the whole API. The second one also counts what the server sends, and one pass is 41 messages. Also a request ceiling on DynamoDB.
-- Lobby changes are gathered for 250 ms before everyone is told, because 40 people joining at once would otherwise be 1,600 messages.
+- Lobby changes are gathered for 250 ms before everyone is told, because 40 people joining at once would otherwise be about 900 messages (902 counted in a test).
 - Limits for the site: 200 requests per second (burst 500) and at most 150 Lambda runs at once, so page loads can never starve the game.
 - A throttled message is lost, so clients repeat a request after 3 seconds without an answer. Every request must stay safe to repeat.
 
@@ -109,7 +110,7 @@ Prefer platform features over new dependencies.
 
 **Only the creator is host.** Creating a room returns a random secret, and only that secret gives host access. The code, the link and `#host` never do: without the right secret, `#host` opens a new room.
 - A host who plays is an ordinary player whose seat created the room (`creatorId`). Their seat's secret is what makes them host, and nobody may take their name while they are away.
-- If a playing host is away for 10 seconds, the longest-waiting connected player stands in (`standInId`) and can start games. The creator gets the controls back on return. Rounds never need a host.
+- If a playing host is away for 10 seconds, the longest-waiting connected player stands in (`standInId`) and can start games. The creator gets the controls back on return. With a playing host, rounds never need them. A big screen that stays away for 60 seconds ends its game (`hostGoneAt`).
 - The projector's secret is kept per tab, with a shared copy for when the tab is closed, so a refresh keeps the host and a second room elsewhere cannot swap it.
 - Never store a seat before the secret has been checked. Messages overlap, and for a moment a wrong secret used to be able to start the game.
 - `start` and `pass` also check that the sender's connection holds that seat right now.
@@ -130,6 +131,7 @@ It sets the new holder and increments `passSeq` and `version`. A refused pass ju
 - Fuse: `{ roomId, roundId }` explodes only if that round is still live. The victim is whoever the room item says is holding at that moment.
 - Hold limit: `{ roomId, roundId, passSeq }` moves the bomb only if that exact hold is still current.
 - Next round: `{ roomId, roundId }` starts a round only if that round has just exploded.
+- Big screen: `{ roomId, goneAt }` ends the game only if the screen has been away since exactly then.
 
 A failed condition here is normal. Treat it as success so SQS does not retry.
 
@@ -138,7 +140,10 @@ A failed condition here is normal. Treat it as success so SQS does not retry.
 - Delivery can be late or duplicated, so handlers must be idempotent.
 - Use batch size 1 and no batching window, so timers fire promptly.
 - **A timer can still go missing**, and a round without a fuse would never end. So the room also stores when it is due (`dueAt`, secret, never in a snapshot), and every keepalive runs `catchUp`, which does whatever is more than 1 second overdue.
-- Seen on AWS: a whole batch of timers held back for up to 30 seconds, with no error, in two 40-bot games. The projector therefore pings every 2 seconds during a game (without one, a playing host pings every 2 seconds and the others every 5), so a late fuse goes off within about 3 seconds.
+- **Our timers are a loop on purpose:** fuse, next round, fuse. Lambda stops such a chain after about 16 runs. That blocked the fuse of round 9 and froze a 40-bot game, with no error in our logs, only the `RecursiveInvocationsDropped` metric. We first blamed late delivery by AWS, which was wrong.
+- So `OnTimer`, and only that function, has `recursiveLoop: ALLOW`. Our own limits replace that protection: an old timer changes nothing and sends nothing, every game stops at `MAX_TIMERS` (1,000, a full game uses about 230), at most 20 `OnTimer` runs at once, messages expire after 5 minutes, and an alarm emails when there are over 1,000 runs in 5 minutes. Keep all of these if you touch the timers.
+- The alarm address is `ALARM_EMAIL` in `.env`, which git ignores. Deploying without it removes the email.
+- Expect zero dropped runs and zero "A timer was lost" lines in the log of a full game. `catchUp` is only the backup. The projector pings every 2 seconds during a game (without one, a playing host pings every 2 seconds and the others every 5), so a late fuse goes off within about 3 seconds.
 - Queue the timer *before* the state write that makes it valid. An orphan message is harmless, but a live round without a fuse is stuck forever.
 
 **Connections**

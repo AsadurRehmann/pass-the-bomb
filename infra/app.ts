@@ -1,17 +1,25 @@
+import { existsSync } from 'node:fs';
 import { App, CfnOutput, CliCredentialsStackSynthesizer, Duration, RemovalPolicy, Stack, Tags } from 'aws-cdk-lib';
 import { CfnStage, HttpApi, HttpMethod, HttpStage, WebSocketApi, WebSocketStage } from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpLambdaIntegration, WebSocketLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import { AllowedMethods, CachePolicy, Distribution, OriginProtocolPolicy, OriginRequestPolicy, PriceClass, ResponseHeadersPolicy, ViewerProtocolPolicy } from 'aws-cdk-lib/aws-cloudfront';
+import { Alarm, ComparisonOperator, Stats, TreatMissingData } from 'aws-cdk-lib/aws-cloudwatch';
+import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
 import { HttpOrigin, S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import { AttributeType, Billing, TableV2 } from 'aws-cdk-lib/aws-dynamodb';
 import { PolicyStatement, Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
-import { Architecture, Runtime } from 'aws-cdk-lib/aws-lambda';
+import { Architecture, RecursiveLoop, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
 import { NodejsFunction, type NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { BlockPublicAccess, Bucket } from 'aws-cdk-lib/aws-s3';
+import { Topic } from 'aws-cdk-lib/aws-sns';
+import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Queue } from 'aws-cdk-lib/aws-sqs';
 import { ASSET_BUCKET_PREFIX, REGION, STACK_NAME } from './names.ts';
+
+// Private settings, never in git: ALARM_EMAIL, where the alarm is sent.
+if (existsSync('.env')) process.loadEnvFile('.env');
 
 const app = new App({ analyticsReporting: false });
 // Deploys with your own login instead of the admin role that `cdk bootstrap`
@@ -32,7 +40,9 @@ const table = new TableV2(stack, 'Rooms', {
 
 const timers = new Queue(stack, 'Timers', {
   visibilityTimeout: Duration.seconds(30),
-  retentionPeriod: Duration.hours(1),
+  // Long past any round, so a message that keeps failing is soon gone. The game
+  // does not need it by then: see catchUp in game.ts.
+  retentionPeriod: Duration.minutes(5),
   enforceSSL: true,
   removalPolicy: RemovalPolicy.DESTROY,
 });
@@ -69,12 +79,12 @@ function lambda(id: string, entry: string, handler: string, environment: Record<
   return { fn, role };
 }
 
-function gameFunction(id: string, handler: string) {
+function gameFunction(id: string, handler: string, extra: Partial<NodejsFunctionProps> = {}) {
   const { fn, role } = lambda(id, 'server/aws/handlers.ts', handler, {
     TABLE_NAME: table.tableName,
     QUEUE_URL: timers.queueUrl,
     SOCKET_ENDPOINT: `https://${api.apiId}.execute-api.${REGION}.amazonaws.com/ws`,
-  });
+  }, extra);
   table.grant(role, 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:DeleteItem');
   role.addToPolicy(new PolicyStatement({ actions: ['sqs:SendMessage'], resources: [timers.queueArn] }));
   role.addToPolicy(new PolicyStatement({
@@ -89,9 +99,27 @@ const messages = api.addRoute('$default', { integration: new WebSocketLambdaInte
 cfnStage.node.addDependency(messages); // its throttle needs the route to exist
 api.addRoute('$disconnect', { integration: new WebSocketLambdaIntegration('OnClose', onSocket) });
 
-const onTimer = gameFunction('OnTimer', 'onTimer');
-// Only the server makes timers, so the limits above cover these too.
-onTimer.addEventSource(new SqsEventSource(timers, { batchSize: 1 }));
+// A fuse queues the next round, which queues the next fuse, so this function
+// starts itself on purpose. AWS stops such a chain after 16 runs, which blocked
+// the fuse of round 9. The other functions keep that protection. This one has
+// ours: old timers do nothing, and game.ts stops every game at MAX_TIMERS.
+const onTimer = gameFunction('OnTimer', 'onTimer', { recursiveLoop: RecursiveLoop.ALLOW });
+// At most this many at once. A full room needs one or two.
+onTimer.addEventSource(new SqsEventSource(timers, { batchSize: 1, maxConcurrency: 20 }));
+
+// A 40-player game makes about 100 of these runs in 5 minutes.
+const tooMany = new Alarm(stack, 'TooManyTimers', {
+  alarmDescription: 'Pass the Bomb is running its timer function far more than a game should.',
+  metric: onTimer.metricInvocations({ period: Duration.minutes(5), statistic: Stats.SUM }),
+  threshold: 1000,
+  evaluationPeriods: 1,
+  comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+  treatMissingData: TreatMissingData.NOT_BREACHING,
+});
+const alarms = new Topic(stack, 'Alarms');
+tooMany.addAlarmAction(new SnsAction(alarms));
+if (process.env.ALARM_EMAIL) alarms.addSubscription(new EmailSubscription(process.env.ALARM_EMAIL));
+else console.warn('No ALARM_EMAIL in .env, so the alarm will not email anyone.');
 
 const site = new Bucket(stack, 'Site', {
   blockPublicAccess: BlockPublicAccess.BLOCK_ALL,

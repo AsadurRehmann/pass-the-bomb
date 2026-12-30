@@ -24,6 +24,9 @@ export type Snapshot = {
   victimId: string | null;
   goneIds: string[]; // out this round because they never reconnected
   winnerId: string | null;
+  // Why a game ended early without a winner: the big screen went away, or the
+  // hard limit was reached.
+  stopped: 'no-host' | 'too-long' | null;
   bigScreen: boolean; // a projector hosts, rather than one of the players
   hostId: string | null; // the player with the controls now, if a player hosts
 };
