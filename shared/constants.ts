@@ -4,6 +4,7 @@ export const HOLD_LIMIT_MS = 8_000;
 export const EXPLOSION_PAUSE_MS = 3_000;
 export const NAME_MAX = 12;
 export const MAX_PLAYERS = 40;
+export const HOST_GRACE_MS = 10_000; // how long a playing host may be away before someone stands in
 export const RESEND_MS = 3_000; // how long a phone waits for an answer before asking again
 
 // When each of the bomb's five moods starts, counted from the start of the

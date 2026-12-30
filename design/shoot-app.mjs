@@ -11,7 +11,9 @@ const dir = fileURLToPath(new URL('./shots/app/', import.meta.url));
 mkdirSync(dir, { recursive: true });
 const NAMES = 'Bartholomew Mo WWWWWWWWWWWW Priya Christopher Zed Aaliyah Tom Maximiliano Ines Oluwaseun Kai Montgomerie Bea Alexandrina Raj Konstantinos Yu Persephone Al Guinevere Sam Wilhelmina Jo Evangeline Max Theodora Eli Balthazar Nia Cassiopeia Lee Fitzwilliam Uma Marguerite Dev Thaddeus Ana Ignatius Viv'.split(' ').map(n => n.slice(0, 12));
 const people = (n, out = []) => NAMES.slice(0, n).map((name, i) => ({ id: `p${i}`, name, alive: !out.includes(i), connected: i !== 9 }));
-const snap = (phase, players, over = {}) => ({ type: 'state', version: 1, roomId: 'KTMW', phase, players, roundId: 'r', passSeq: 4, passes: 131, holderId: null, move: 'pass', fromId: null, task: null, elapsedMs: 0, victimId: null, goneIds: [], winnerId: null, ...over });
+const snap = (phase, players, over = {}) => ({ type: 'state', version: 1, roomId: 'KTMW', phase, players, roundId: 'r', passSeq: 4, passes: 131, holderId: null, move: 'pass', fromId: null, task: null, elapsedMs: 0, victimId: null, goneIds: [], winnerId: null, bigScreen: true, hostId: null, ...over });
+// The same moments when a player hosts and there is no big screen. p0 hosts.
+const party = state => ({ ...state, bigScreen: false, hostId: 'p0' });
 const some = [3, 7, 11, 12, 20, 21, 30, 33];
 const live = (n, holder, from, over = {}) => snap('live', people(n, n > 20 ? some : []), { holderId: `p${holder}`, fromId: from === null ? null : `p${from}`, task: { kind: 'runaway', seed: 7 }, elapsedMs: 5000, ...over });
 const task = kind => ({ task: { kind, seed: 42 } });
@@ -19,6 +21,22 @@ const task = kind => ({ task: { kind, seed: 42 } });
 // at: freeze the animations this many ms in. Otherwise wait for them to end.
 const scenes = {
   'home': {},
+  'home-new': { hash: 'new' },
+  'party-nickname': { hash: 'play' },
+  'party-lobby': { me: 0, state: party(snap('lobby', people(40))) },
+  'party-lobby-first': { me: 0, state: party(snap('lobby', people(1))) },
+  'party-guest': { me: 2, state: party(snap('lobby', people(12))) },
+  'party-start': { me: 1, state: party(live(12, 0, null, { move: 'start' })) },
+  'party-throw': { me: 1, state: party(live(12, 8, 2)) },
+  'party-throw-mid': { me: 1, state: party(live(12, 8, 2)), at: 200 },
+  'party-my-throw': { me: 0, state: party(live(12, 3, 0)) },
+  'party-slow': { me: 1, state: party(live(12, 0, 2, { move: 'forced', elapsedMs: 9000 })) },
+  'party-got-it': { me: 0, state: party(live(12, 0, 2, task('stroop'))) },
+  'party-host-out': { me: 0, state: party(snap('live', people(12, [0, 4]), { holderId: 'p3', fromId: 'p2', task: { kind: 'terms', seed: 1 }, elapsedMs: 5000 })) },
+  'party-boom': { me: 1, state: party(snap('exploded', people(12, [2]), { victimId: 'p2', goneIds: ['p9'] })) },
+  'party-host-wins': { me: 0, state: party(snap('over', people(12, some), { winnerId: 'p0' })) },
+  'party-host-loses': { me: 0, state: party(snap('over', people(12, some), { winnerId: 'p2' })) },
+  'party-guest-loses': { me: 1, state: party(snap('over', people(12, some), { winnerId: 'p2' })) },
   'host-lobby-copied': { state: snap('lobby', people(12)), click: 'Copy link', wait: 300 },
   'host-lobby-blocked': { state: snap('lobby', people(12)), click: 'Copy link', blocked: true, wait: 300 },
   'phone-join-typed': { me: null, hash: 'join' },
@@ -58,7 +76,7 @@ const scenes = {
   'phone-lose': { me: 3, state: snap('over', people(40, some), { winnerId: 'p2' }) },
   'phone-offline': { me: 2, state: live(40, 0, 2), drop: true },
 };
-const SIZES = { projector: [1920, 1080], phone: [390, 844], small: [360, 640] };
+const SIZES = { projector: [1920, 1080], phone: [390, 844], small: [360, 640], sideways: [780, 360] };
 
 const vite = await createServer({ root, configFile: `${root}/vite.config.ts`, // As long as a real AWS address, once the port is added, so the lobby is tested with the worst one.
   define: { __LAN_ADDRESS__: JSON.stringify('abcde12345.execute-api.ap-south-1.amazon') }, server: { port: 5199, host: '127.0.0.1' }, logLevel: 'error' });
@@ -119,12 +137,12 @@ async function shoot(name, scene, size) {
 }
 
 const jobs = Object.entries(scenes).filter(([n]) => n.includes(process.argv[2] ?? '')).flatMap(([name, scene]) =>
-  (name === 'home' ? ['projector', 'phone', 'small'] : name.startsWith('host') ? ['projector', 'phone'] : ['phone', 'small', ...(process.env.WIDE ? ['projector'] : [])]).map(size => () => shoot(name, scene, size)));
+  (/^(home|party)/.test(name) ? ['projector', 'phone', 'small', ...(/^home|lobby|nick|got/.test(name) ? ['sideways'] : [])] : name.startsWith('host') ? ['projector', 'phone'] : ['phone', 'small', ...(process.env.WIDE ? ['projector'] : [])]).map(size => () => shoot(name, scene, size)));
 await Promise.all(Array.from({ length: 6 }, async () => { for (let job; (job = jobs.shift());) await job(); }));
 
 // Contact sheets, so everything can be looked at together.
-for (const [sheet, size, w] of [['projector', 'projector', 760], ['host-on-phone', 'phone', 250], ['phones', 'phone', 250], ['phones-small', 'small', 250]]) {
-  const mine = shots.filter(s => s.endsWith(`-${size}`) && (size !== 'phone' || s.startsWith('host') === (sheet === 'host-on-phone'))).sort();
+for (const [sheet, size, w] of [['projector', 'projector', 760], ['host-on-phone', 'phone', 250], ['phones', 'phone', 250], ['phones-small', 'small', 250], ['sideways', 'sideways', 500]]) {
+  const mine = shots.filter(s => s.endsWith(`-${size}`) && (size !== 'phone' || !/^host|^phone/.test(s) || s.startsWith('host') === (sheet === 'host-on-phone'))).sort();
   if (!mine.length) continue;
   const page = await browser.newPage({ viewport: { width: sheet === 'projector' ? 1560 : 1580, height: 100 } });
   await page.goto(`${url}/fonts/OFL.txt`);

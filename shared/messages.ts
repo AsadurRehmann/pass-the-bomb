@@ -24,13 +24,17 @@ export type Snapshot = {
   victimId: string | null;
   goneIds: string[]; // out this round because they never reconnected
   winnerId: string | null;
+  bigScreen: boolean; // a projector hosts, rather than one of the players
+  hostId: string | null; // the player with the controls now, if a player hosts
 };
 
 export type ClientMessage =
-  | { type: 'host'; roomId?: string; secret?: string }
+  | { type: 'host'; roomId?: string; secret?: string } // a projector, no seat
+  | { type: 'host'; name: string } // a new room, hosted from a player's seat
   | { type: 'join'; roomId: string; name: string }
   | { type: 'rejoin'; roomId: string; playerId: string; secret: string }
   | { type: 'start' }
+  | { type: 'again' } // same room, new game
   | { type: 'pass'; roundId: string; passSeq: number; targetId: string }
   | { type: 'ping' };
 

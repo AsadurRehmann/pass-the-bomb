@@ -2,9 +2,10 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { boot, burst, CREAM, glove, hose, INK, MUSTARD, RED } from './art.ts';
 import { boom } from './sound.ts';
-import { Art, Bomb, Fit, shake, useSize } from './parts.tsx';
+import type { Seen } from './net.ts';
+import { aliveCount, Art, Bomb, Fit, shake, useSize } from './parts.tsx';
 
-// loud: only the projector and the phone that blew up make the noise.
+// loud: with a big screen, only it and the player who blew up make the noise.
 export function Explosion({ name, verb, note, loud = false }: { name: string; verb: string; note: ReactNode; loud?: boolean }) {
   const { W, H, tall, m } = useSize();
   const screen = useRef<HTMLElement>(null);
@@ -70,10 +71,15 @@ export function rays(W: number, H: number) {
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="100%"><path d="${d}" fill="${CREAM}" stroke="${INK}" stroke-width="${Math.min(W, H) * 0.006}"/></svg>`;
 }
 
+export function AfterBlast({ state }: { state: Seen }) {
+  const left = aliveCount(state), gone = state.goneIds.length;
+  return <>{left} {left === 1 ? 'worker' : 'workers'} left.{gone > 0 && ` ${gone} walked off the job.`}</>;
+}
+
 // The rest of the shift, applauding. Gloves only, for safety.
 const CHEER = `<svg viewBox="-70 -75 140 330" overflow="visible">${hose('M0 40Q-14 130 0 300')}${glove(0, 0, 0, 'open')}</svg>`;
 
-export function Winner({ name, verb, note, children }: { name: string; verb: string; note: string; children?: ReactNode }) {
+export function Winner({ name, verb, note, children }: { name: string; verb: string; note: ReactNode; children?: ReactNode }) {
   const { W, H, tall } = useSize();
   return (
     <main className="winner">

@@ -103,17 +103,34 @@ export function createService(outside: Outside) {
     await broadcast(result.room);
   }
 
+  const newCode = () => Array.from({ length: 4 }, () => CODE_LETTERS[Math.floor(outside.random() * CODE_LETTERS.length)]).join('');
+
   async function host(connId: string, message: Extract<ClientMessage, { type: 'host' }>) {
+    if ('name' in message) return hostAndPlay(connId, message.name);
     if (message.roomId && message.secret) {
       const { roomId, secret } = message;
       return sit(connId, { roomId, playerId: null }, room => game.reclaimHost(room, connId, secret), () => ({ type: 'hosting', roomId, secret }));
     }
     for (;;) {
-      const id = Array.from({ length: 4 }, () => CODE_LETTERS[Math.floor(outside.random() * CODE_LETTERS.length)]).join('');
+      const id = newCode();
       const room = game.createRoom(id, connId, world());
       if (!(await store.createRoom(room))) continue;
       await store.setSeat(connId, { roomId: id, playerId: null });
       await send(connId, { type: 'hosting', roomId: id, secret: room.hostSecret });
+      return broadcast(room);
+    }
+  }
+
+  // The creator takes the first seat, so everything after this is as for any
+  // other player. The rules know that this seat has the controls.
+  async function hostAndPlay(connId: string, name: string) {
+    for (;;) {
+      const result = game.createPlayingRoom(newCode(), connId, name, world());
+      if (!result.ok) return fail(connId, result.code);
+      const { room } = result, me = room.players[0]!;
+      if (!(await store.createRoom(room))) continue;
+      await store.setSeat(connId, { roomId: room.id, playerId: me.id });
+      await send(connId, { type: 'joined', roomId: room.id, playerId: me.id, secret: me.secret });
       return broadcast(room);
     }
   }
@@ -161,8 +178,9 @@ export function createService(outside: Outside) {
       return;
     }
 
-    if (message.type === 'start' && seat.playerId === null) {
-      const result = await updateAndTell(seat.roomId, room => (room.hostConnId === connId ? game.start(room, world()) : { ok: false, code: 'ignored' }));
+    if (message.type === 'start' || message.type === 'again') {
+      const rule = message.type === 'start' ? (room: Room) => game.start(room, world()) : game.again;
+      const result = await updateAndTell(seat.roomId, room => (game.isHost(room, connId) ? rule(room) : { ok: false, code: 'ignored' }));
       if (!result.ok) await fail(connId, result.code);
     }
     if (message.type === 'pass' && seat.playerId !== null) {
@@ -197,7 +215,8 @@ export function parse(raw: string): ClientMessage | null {
   switch (m.type) {
     case 'ping': return { type: 'ping' };
     case 'start': return { type: 'start' };
-    case 'host': return text('roomId', 'secret') ? { type: 'host', roomId: m.roomId as string, secret: m.secret as string } : { type: 'host' };
+    case 'again': return { type: 'again' };
+    case 'host': return text('name') ? { type: 'host', name: m.name as string } : text('roomId', 'secret') ? { type: 'host', roomId: m.roomId as string, secret: m.secret as string } : { type: 'host' };
     case 'join': return text('roomId', 'name') ? { type: 'join', roomId: (m.roomId as string).toUpperCase(), name: m.name as string } : null;
     case 'rejoin': return text('roomId', 'playerId', 'secret') ? { type: 'rejoin', roomId: m.roomId as string, playerId: m.playerId as string, secret: m.secret as string } : null;
     case 'pass': return text('roundId', 'targetId') && Number.isInteger(m.passSeq) ? { type: 'pass', roundId: m.roundId as string, passSeq: m.passSeq as number, targetId: m.targetId as string } : null;

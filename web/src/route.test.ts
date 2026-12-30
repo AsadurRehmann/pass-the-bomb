@@ -7,6 +7,8 @@ describe('which screen an address opens', () => {
     ['#', { screen: 'home' }],
     ['#host', { screen: 'host' }],
     ['#HOST', { screen: 'host' }],
+    ['#new', { screen: 'new' }],
+    ['#play', { screen: 'play' }],
     ['#join', { screen: 'join', room: '' }],
     ['#KTMW', { screen: 'join', room: 'KTMW' }],
     ['#ktmw', { screen: 'join', room: 'KTMW' }],

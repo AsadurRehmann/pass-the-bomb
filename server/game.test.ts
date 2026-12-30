@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as game from './game.ts';
 import type { Result, Room, Timer, World } from './game.ts';
+import { HOST_GRACE_MS } from '../shared/constants.ts';
 
 let ids = 0;
 const world = (over: Partial<World> = {}): World => ({ now: 1000, random: () => 0, newId: () => `id${++ids}`, settings: game.SETTINGS, ...over });
@@ -274,5 +275,127 @@ describe('lost timers', () => {
     const { room } = live('Ann', 'Bob');
     expect(Object.keys(game.toSnapshot(room, 0)).filter(k => /due|fuse|explodes/i.test(k))).toEqual([]);
     expect(JSON.stringify(game.toSnapshot(room, 0))).not.toContain(String(room.dueAt));
+  });
+});
+
+// "I'm playing too": the room's creator is also one of the players.
+describe('a host who plays', () => {
+  const G = HOST_GRACE_MS;
+  function party(...names: string[]) {
+    let room = ok(game.createPlayingRoom('TEST', 'c-Ann', 'Ann', world())).room;
+    for (const name of names) room = ok(game.join(room, `c-${name}`, name, world())).room;
+    return room;
+  }
+  const gone = (room: Room, name: string, now = 1000) => ok(game.disconnect(room, `c-${name}`, world({ now })));
+  const hostName = (room: Room) => nameOf(room, game.toSnapshot(room, 0).hostId);
+  const over = (room: Room) => { // play until someone wins
+    let r = ok(game.start(room, world())).room;
+    for (let i = 0; i < 50 && r.phase !== 'over'; i++) r = ok(game.catchUp(r, world({ now: r.dueAt + 5000 }))).room;
+    return r;
+  };
+
+  it('has a seat, and is the only one with the controls', () => {
+    const room = party('Bob');
+    expect(room.players.map(p => p.name)).toEqual(['Ann', 'Bob']);
+    expect(game.isHost(room, 'c-Ann')).toBe(true);
+    expect(game.isHost(room, 'c-Bob')).toBe(false);
+    expect(game.toSnapshot(room, 0)).toMatchObject({ hostId: id(room, 'Ann'), bigScreen: false });
+    expect(game.toSnapshot(lobby('Ann'), 0)).toMatchObject({ hostId: null, bigScreen: true });
+  });
+
+  it('needs a proper nickname', () => {
+    expect(game.createPlayingRoom('TEST', 'c', '  ', world())).toEqual({ ok: false, code: 'bad-name' });
+  });
+
+  it('can go out, and the rounds carry on without them', () => {
+    let room = ok(game.start(party('Bob', 'Cat'), world())).room; // Ann holds it first
+    room = ok(game.catchUp(room, world({ now: room.dueAt + 5000 }))).room;
+    expect(nameOf(room, room.victimId)).toBe('Ann');
+    room = ok(game.catchUp(room, world({ now: room.dueAt + 5000 }))).room;
+    expect(room.phase).toBe('live');
+    expect(alive(room)).toEqual(['Bob', 'Cat']);
+    expect(hostName(room)).toBe('Ann'); // still host, so they can start the next game
+  });
+
+  it('keeps the controls through a refresh', () => {
+    const { room, timers } = gone(party('Bob'), 'Ann');
+    expect(hostName(room)).toBeNull();
+    expect(game.isHost(room, 'c-Bob')).toBe(false);
+    const again = back(room, 'Ann');
+    expect(hostName(again)).toBe('Ann');
+    expect(fire(again, timers.find(t => t.type === 'host')!).ok).toBe(false); // too late, they are back
+  });
+
+  it('hands the controls to the next player if the host stays away, and gives them back', () => {
+    const { room, timers } = gone(party('Bob', 'Cat'), 'Ann');
+    const timer = timers.find(t => t.type === 'host')!;
+    expect(timer.delayMs).toBe(G);
+    const handed = ok(fire(room, timer)).room;
+    expect(hostName(handed)).toBe('Bob');
+    expect(game.isHost(handed, 'c-Bob')).toBe(true);
+    expect(game.isHost(handed, 'c-Cat')).toBe(false);
+    expect(hostName(gone(handed, 'Bob').room)).toBe('Cat'); // the stand-in leaves too
+    const returned = back(handed, 'Ann');
+    expect(hostName(returned)).toBe('Ann');
+    expect(game.isHost(returned, 'c-Bob')).toBe(false);
+  });
+
+  it('ignores the timer from an earlier disconnect', () => {
+    const first = gone(party('Bob'), 'Ann', 1000);
+    const again = ok(game.disconnect(back(first.room, 'Ann'), 'c2-Ann', world({ now: 5000 }))).room;
+    expect(fire(again, first.timers.find(t => t.type === 'host')!).ok).toBe(false);
+  });
+
+  it('hands over even if that timer is lost, once and in any phase', () => {
+    const { room } = gone(party('Bob', 'Cat'), 'Ann', 1000);
+    expect(game.catchUp(room, world({ now: 1000 + G })).ok).toBe(false);
+    const handed = ok(game.catchUp(room, world({ now: 1000 + G + 1000 }))).room;
+    expect(hostName(handed)).toBe('Bob');
+    expect(game.catchUp(handed, world({ now: 1e9 })).ok).toBe(false);
+  });
+
+  it('finds a host among whoever comes back, if everyone had left', () => {
+    let room = gone(party('Bob'), 'Bob', 1000).room;
+    room = gone(room, 'Ann', 1000).room;
+    room = back(room, 'Bob', { now: 1000 + G + 1 });
+    expect(hostName(room)).toBe('Bob');
+  });
+
+  it('moves the bomb on and keeps playing when the host leaves holding it', () => {
+    const live = ok(game.start(party('Bob', 'Cat'), world())).room;
+    const { room, timers } = gone(live, 'Ann');
+    expect(holder(room)).not.toBe('Ann');
+    expect(timers.map(t => t.type).sort()).toEqual(['hold', 'host']);
+  });
+
+  it('never lets someone take the name of a host who is only refreshing', () => {
+    const { room } = gone(party('Bob'), 'Ann');
+    expect(game.join(room, 'thief', 'ann', world())).toEqual({ ok: false, code: 'name-taken' });
+  });
+
+  it('plays again in the same room, without those who left', () => {
+    let room = over(party('Bob', 'Cat', 'Dan'));
+    room = gone(room, 'Cat').room;
+    const next = ok(game.again(room)).room;
+    expect(next).toMatchObject({ phase: 'lobby', winnerId: null, victimId: null, holderId: null, roundId: null, passes: 0, goneIds: [] });
+    expect(alive(next)).toEqual(['Ann', 'Bob', 'Dan']);
+    expect(ok(game.join(next, 'c-Eve', 'Eve', world())).room.players).toHaveLength(4);
+    expect(ok(game.start(next, world())).room.phase).toBe('live');
+    expect(game.again(next).ok).toBe(false); // only from the end of a game
+  });
+
+  it('plays again when the creator is gone, and keeps their seat for them', () => {
+    const { room, timers } = gone(over(party('Bob', 'Cat')), 'Ann');
+    const handed = ok(fire(room, timers.find(t => t.type === 'host')!)).room;
+    const next = ok(game.again(handed)).room;
+    expect(hostName(next)).toBe('Bob');
+    expect(hostName(back(next, 'Ann'))).toBe('Ann');
+  });
+
+  it('tells the host nothing about the fuse', () => {
+    const room = ok(game.start(party('Bob'), world({ now: 123_456 }))).room;
+    const seen = JSON.stringify(game.toSnapshot(room, 123_456));
+    expect(seen).not.toContain(String(room.dueAt));
+    expect(seen).not.toMatch(/due|fuse|secret|gone[A-Z]?t/i);
   });
 });

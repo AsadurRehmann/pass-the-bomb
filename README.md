@@ -1,6 +1,6 @@
 # Pass the Bomb
 
-A live party game for up to 40 people in one room. Everyone scans a QR code on the projector and plays on their own phone. One phone holds the bomb. Finish a tiny task, pick your victim and throw it. A hidden fuse decides who goes out. Last player wins.
+A live party game for up to 40 people in one room. Everyone plays on their own device, with or without a big screen. One player holds the bomb. Finish a tiny task, pick your victim and throw it. A hidden fuse decides who goes out. Last player wins.
 
 ![The projector during a game](docs/projector.jpg)
 
@@ -13,13 +13,13 @@ A live party game for up to 40 people in one room. Everyone scans a QR code on t
 
 ## How to play
 
-1. Open the link on the big screen and press **Host a game**. It shows a QR code, a room code and a join link.
+1. Open the link and press **Host a game**. Choose **I'm playing too** to host from your own seat, or **Big screen only** to show the game to a room. Either way you get a QR code, a room code and a join link.
 2. Players scan the QR code or open the join link, and enter a nickname. Or they open the same link, press **Join a game** and type the code. You need at least two.
 3. Press **Light the fuse**.
 4. If you get the bomb, do the task, then choose who gets it next. Passing does not reset the fuse.
 5. When it blows, whoever is holding it is out. The last player left wins.
 
-Only the browser that created the room can start the game, and refreshing it keeps the room. Keep that page open for the whole game. Tap or click once to turn the sound on.
+Only the host can start the game, and refreshing keeps you as host. If a playing host leaves, another player takes over after 10 seconds until they return. With a big screen, keep its page open for the whole game. Tap or click once to turn the sound on.
 
 ![Joining, holding the bomb, choosing a victim, and going out](docs/phones.jpg)
 
@@ -32,7 +32,7 @@ npm install
 npm run dev
 ```
 
-This prints the address to open. Phones must be on the same Wi-Fi. To play alone, add bots with the button in the lobby, or with `npm run bots -- ROOM 12`.
+This prints the address to open. Other devices must be on the same Wi-Fi. To play alone, add bots with the button in the lobby, or with `npm run bots -- ROOM 12`.
 
 | Command | Does |
 | --- | --- |
@@ -52,9 +52,9 @@ Sign in with the AWS CLI first (`aws login`). It deploys to Mumbai (`ap-south-1`
 
 ## How it works
 
-- **Web app:** React, TypeScript and Vite. One app for both the projector and the phones.
+- **Web app:** React, TypeScript and Vite. One app for hosts and players.
 - **Server:** API Gateway WebSocket, Lambda and DynamoDB, with SQS delayed messages as timers. Another small Lambda serves the website from a private S3 bucket.
-- **Fair play:** the server owns all game state. Phones only ask, and only the current holder can pass. The fuse time is never sent to any screen.
+- **Fair play:** the server owns all game state. Players' devices only ask, and only the current holder can pass. The fuse time is never sent to any screen.
 - **Same rules everywhere:** the rules are pure functions in `server/game.ts`, used by both the local server and AWS.
 
 ```

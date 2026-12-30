@@ -242,6 +242,77 @@ describe('host access', () => {
   });
 });
 
+describe('hosting and playing', () => {
+  async function party() {
+    const t = makeSetup();
+    await t.say('Ann', { type: 'host', name: 'Ann' });
+    const { roomId, playerId, secret } = t.last('Ann', 'joined');
+    await t.say('Bob', { type: 'join', roomId, name: 'Bob' });
+    return { t, roomId, playerId, secret };
+  }
+
+  it('gives the host a seat, not a projector', async () => {
+    const { t, playerId } = await party();
+    expect(t.last('Ann', 'hosting')).toBeUndefined();
+    expect(t.state('Bob')).toMatchObject({ hostId: playerId, bigScreen: false });
+    await t.say('Bob', { type: 'start' });
+    expect(t.state('Bob').phase).toBe('lobby');
+    await t.say('Ann', { type: 'start' });
+    expect(t.state('Bob').phase).toBe('live');
+  });
+
+  it('refuses a bad nickname without opening a room', async () => {
+    const t = makeSetup();
+    await t.say('Ann', { type: 'host', name: ' ' });
+    expect(t.last('Ann', 'error').code).toBe('bad-name');
+    await t.say('Ann', { type: 'host', name: 'Ann' });
+    expect(t.last('Ann', 'joined')).toBeTruthy();
+  });
+
+  it('opens one room when the request is repeated', async () => {
+    const { t, roomId } = await party();
+    await t.say('Ann', { type: 'host', name: 'Ann' });
+    expect(t.last('Ann', 'joined').roomId).toBe(roomId);
+    expect(t.state('Ann').players).toHaveLength(2);
+  });
+
+  it('is host again after a refresh, but only with the right secret', async () => {
+    const { t, roomId, playerId, secret } = await party();
+    await t.service.onDisconnect('Ann');
+    await Promise.all([{ type: 'rejoin', roomId, playerId, secret: 'guess' }, { type: 'start' }].map(m => t.say('thief', m)));
+    expect(t.state('Bob').phase).toBe('lobby');
+    await t.say('Ann-2', { type: 'rejoin', roomId, playerId, secret });
+    await t.say('Ann-2', { type: 'start' });
+    expect(t.state('Bob').phase).toBe('live');
+  });
+
+  it('tells everyone who stands in, and lets them start', async () => {
+    const { t, roomId } = await party();
+    await t.say('Cat', { type: 'join', roomId, name: 'Cat' });
+    await t.service.onDisconnect('Ann');
+    await t.say('Bob', { type: 'start' });
+    expect(t.state('Bob').phase).toBe('lobby');
+    await t.service.onTimer(t.timers.find(x => x.type === 'host')!);
+    expect(t.state('Cat').players.find(p => p.id === t.state('Cat').hostId)!.name).toBe('Bob');
+    await t.say('Cat', { type: 'start' });
+    expect(t.state('Bob').phase).toBe('lobby');
+    await t.say('Bob', { type: 'start' });
+    expect(t.state('Bob').phase).toBe('live');
+  });
+
+  it('only lets the host play again', async () => {
+    const { t } = await party();
+    await t.say('Ann', { type: 'start' });
+    await t.service.onTimer(t.timers.find(x => x.type === 'fuse')!);
+    await t.service.onTimer(t.timers.find(x => x.type === 'next')!);
+    expect(t.state('Bob').phase).toBe('over');
+    await t.say('Bob', { type: 'again' });
+    expect(t.state('Bob').phase).toBe('over');
+    await t.say('Ann', { type: 'again' });
+    expect(t.state('Bob')).toMatchObject({ phase: 'lobby', winnerId: null });
+  });
+});
+
 describe('why someone cannot join', () => {
   const code = async (t: ReturnType<typeof makeSetup>, roomId: string, name = 'Zed') => { await t.say('late', { type: 'join', roomId, name }); return t.last('late', 'error')?.code; };
 

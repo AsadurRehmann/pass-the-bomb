@@ -12,14 +12,15 @@ Version 1 is only what is described here, including the sound and the host stats
 
 ## Game rules
 
-1. The host opens a room. The projector shows a QR code, a short room code and the join link, with buttons to copy both.
+1. The host opens a room, either from a big screen with no seat or as one of the players ("I'm playing too"). The lobby shows a QR code, a short room code and the join link, with buttons to copy both.
 2. Players join with a nickname. Joining closes when the host starts the game.
 3. Each round, a random living player gets the bomb and a fuse of random length is set.
 4. The holder does one random task (3 to 5 seconds), then picks a living, connected player. Passing does **not** reset the fuse.
 5. When the fuse fires, the current holder is out, even mid-task or while choosing.
 6. After a short pause for the explosion, the next round starts. The last living player wins.
 7. If the holder disconnects or holds too long, the bomb moves to a random living, connected player.
-8. Eliminated players spectate on their phones.
+8. Eliminated players spectate on their own screens.
+9. When a player hosts, they can press "Play again" after a win: same room, everyone still connected.
 
 Starting values **(default)**, kept together in one constants file:
 
@@ -44,11 +45,13 @@ Every task shares one small interface (`seed` in, `onDone` out), so the holding 
 
 ## Screens
 
-**Home:** two big buttons, "Host a game" and "Join a game". A join link or the QR code skips it.
+**Home:** two big buttons, "Host a game" and "Join a game". A join link or the QR code skips it. Hosting asks "How are you hosting?": "I'm playing too" or "Big screen only".
+
+**No big screen:** when a player hosts, every player's own screen shows who threw to whom, explosions, who is out and the winner, and plays the boom. Hosting and joining must work on any device, so on-screen words never assume a phone or a projector.
 
 **Projector (host):** lobby with QR, live circle of players, bomb flying between them, explosion, winner.
 
-**Phone:** join (with clear messages for a wrong code, a full room and a started game), waiting, holding the bomb with a task, choose target, eliminated, spectating.
+**Player:** join (with clear messages for a wrong code, a full room and a started game), waiting, holding the bomb with a task, choose target, eliminated, spectating.
 
 Both views also need a visible reconnecting state. The projector must stay readable from the back row with 40 names in the circle.
 
@@ -69,7 +72,7 @@ server/   game.ts       the rules, pure functions, no I/O
           aws/          Lambda handlers, the DynamoDB store and the site server
           simulate.ts   plays a whole game with bots against any server
 web/      React app. Addresses are in src/route.ts: / is home, #host the projector,
-          #join asks for a code, #KTMW is a phone joining room KTMW
+          #new asks how to host, #play hosts from a player's seat, #join asks for a code, #KTMW is a phone joining room KTMW
 design/   the original mock screens and the screenshot scripts
 infra/    app.ts (the CDK stack) and run.ts (deploy and destroy)
 ```
@@ -105,7 +108,9 @@ Prefer platform features over new dependencies.
 **The server owns all game state.** Clients send intents (`join`, `start`, `pass`) and render what the server sends. A client never decides who holds the bomb, who is out or who won. Validate every incoming message.
 
 **Only the creator is host.** Creating a room returns a random secret, and only that secret gives host access. The code, the link and `#host` never do: without the right secret, `#host` opens a new room.
-- The secret is kept per tab, with a shared copy for when the tab is closed, so a refresh keeps the host and a second room elsewhere cannot swap it.
+- A host who plays is an ordinary player whose seat created the room (`creatorId`). Their seat's secret is what makes them host, and nobody may take their name while they are away.
+- If a playing host is away for 10 seconds, the longest-waiting connected player stands in (`standInId`) and can start games. The creator gets the controls back on return. Rounds never need a host.
+- The projector's secret is kept per tab, with a shared copy for when the tab is closed, so a refresh keeps the host and a second room elsewhere cannot swap it.
 - Never store a seat before the secret has been checked. Messages overlap, and for a moment a wrong secret used to be able to start the game.
 - `start` and `pass` also check that the sender's connection holds that seat right now.
 
@@ -133,7 +138,7 @@ A failed condition here is normal. Treat it as success so SQS does not retry.
 - Delivery can be late or duplicated, so handlers must be idempotent.
 - Use batch size 1 and no batching window, so timers fire promptly.
 - **A timer can still go missing**, and a round without a fuse would never end. So the room also stores when it is due (`dueAt`, secret, never in a snapshot), and every keepalive runs `catchUp`, which does whatever is more than 1 second overdue.
-- Seen on AWS: a whole batch of timers held back for up to 30 seconds, with no error, in two 40-bot games. The projector therefore pings every 2 seconds during a game, so a late fuse goes off within about 3 seconds.
+- Seen on AWS: a whole batch of timers held back for up to 30 seconds, with no error, in two 40-bot games. The projector therefore pings every 2 seconds during a game (without one, a playing host pings every 2 seconds and the others every 5), so a late fuse goes off within about 3 seconds.
 - Queue the timer *before* the state write that makes it valid. An orphan message is harmless, but a live round without a fuse is stuck forever.
 
 **Connections**
@@ -193,7 +198,7 @@ Motion explains the game: the bomb flies from one player to the next, then explo
 
 - Everything is generated in `web/src/sound.ts` with the Web Audio API. No audio files.
 - **Ticking follows the bomb's mood, so time since the round started, never time left.** It stays level from the last mood on, for the same reason as the face.
-- The projector ticks and booms. A phone only ticks while it holds the bomb, and only booms when it is the one that blew up. Forty phones at once would be mush.
+- The projector ticks and booms. A phone only ticks while it holds the bomb, and only booms when it is the one that blew up. Forty phones at once would be mush. Without a big screen, every player's device booms.
 - Browsers block sound until a tap. The first tap or key press anywhere turns it on; until then the projector shows a crossed-out speaker and phones say "Tap anywhere for sound". Never queue sounds while blocked.
 
 ### Host stats panel

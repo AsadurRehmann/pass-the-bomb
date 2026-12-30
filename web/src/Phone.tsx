@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { MAX_PLAYERS, NAME_MAX } from '../../shared/constants.ts';
 import type { ErrorCode } from '../../shared/messages.ts';
 import { boot } from './art.ts';
-import { Explosion, rays, Winner } from './endings.tsx';
+import { AfterBlast, Explosion, rays, Winner } from './endings.tsx';
+import { Lobby } from './Lobby.tsx';
 import { useGame, type Seen } from './net.ts';
 import { aliveCount, Art, Bomb, Fit, letters, nameOf, Reconnecting, reducedMotion, shake, useMood, useSize } from './parts.tsx';
 import { useSoundOn, useTicking } from './sound.ts';
@@ -11,10 +12,10 @@ import { TASKS } from './tasks/index.ts';
 export type Pending = { room: string; name: string };
 
 const ERRORS: Partial<Record<ErrorCode, string>> = {
-  'no-room': 'No room has that code. Check it on the big screen and try again.',
+  'no-room': 'No room has that code. Check it with the host and try again.',
   'bad-seat': 'That seat is gone. Clock in again.',
-  started: 'This game has already started. Watch the big screen and join the next one.',
-  full: `This room is full. It holds ${MAX_PLAYERS} players. Watch the big screen.`,
+  started: 'This game has already started. Ask the host to let you into the next one.',
+  full: `This room is full. It holds ${MAX_PLAYERS} players. Ask the host to open another.`,
   'name-taken': 'Someone here already has that name. Try another.',
   'bad-name': `Names need 1 to ${NAME_MAX} characters.`,
 };
@@ -22,7 +23,12 @@ const ERRORS: Partial<Record<ErrorCode, string>> = {
 // pending is someone who has asked to join but is not in yet. It names the room
 // because this page may still be connected to the previous one.
 export function Phone({ room, name, pending, onJoin }: { room: string; name: string; pending: Pending | null; onJoin: (pending: Pending | null) => void }) {
-  const { state, me, error, online, replaced, send, clearError } = useGame('player', room);
+  // Without a big screen, the players' own pings catch timers that AWS holds back.
+  const [pingEvery, setPingEvery] = useState<number>();
+  const { state, me, error, online, replaced, send, clearError } = useGame('player', room, pingEvery);
+  const watching = state && !state.bigScreen && (state.phase === 'live' || state.phase === 'exploded');
+  const often = !watching ? undefined : state.hostId === me ? 2000 : 5000;
+  useEffect(() => setPingEvery(often), [often]);
   useAwake(me !== null);
   useEffect(() => {
     if (pending?.room === room && online && send({ type: 'join', roomId: room, name: pending.name })) onJoin(null);
@@ -43,23 +49,60 @@ export function Phone({ room, name, pending, onJoin }: { room: string; name: str
 function Playing({ state, me, send }: { state: Seen; me: string } & Pick<ReturnType<typeof useGame>, 'send'>) {
   const my = state.players.find(p => p.id === me);
   if (!my) return null;
+  const hosting = state.hostId === me;
+  // With no big screen to look at, everyone sees and hears everything here.
+  const loud = !state.bigScreen;
   switch (state.phase) {
     case 'lobby':
-      return <Waiting mood={0} title="You are on shift" name={my.name} note={`${state.players.filter(p => p.connected).length} clocked in. Watch the big screen.`} />;
+      if (hosting) return <Lobby state={state} me={me} onStart={() => send({ type: 'start' })} />;
+      return <Waiting mood={0} title="You are on shift" name={my.name} note={`${state.players.filter(p => p.connected).length} clocked in. Waiting for ${nameOf(state, state.hostId) || 'the host'} to start.`} />;
     case 'live':
       if (state.holderId === me) {
         return <Holding key={`${state.roundId}/${state.passSeq}`} state={state} me={me} onPass={targetId => send({ type: 'pass', roundId: state.roundId!, passSeq: state.passSeq, targetId })} />;
       }
-      return my.alive ? <LiveWaiting state={state} me={me} /> : <Out state={state} />;
+      return my.alive ? <LiveWaiting state={state} me={me} /> : <Out state={state} me={me} />;
     case 'exploded':
-      if (state.victimId === me) return <Explosion loud name="You're" verb="out" note="That was you." />;
-      return <Explosion name={nameOf(state, state.victimId)} verb="is out" note={my.alive ? 'You still have your hands.' : `${aliveCount(state)} left.`} />;
-    case 'over':
-      return state.winnerId === me
-        ? <Winner name="You" verb="win" note="Employee of the month. Still has both hands." />
-        : <Winner name={nameOf(state, state.winnerId) || 'Nobody'} verb="wins" note="Your boots are at reception." />;
+      if (state.victimId === me) return <Explosion key={state.roundId} loud name="You're" verb="out" note="That was you." />;
+      return <Explosion key={state.roundId} loud={loud} name={nameOf(state, state.victimId)} verb="is out" note={<>{my.alive && 'You still have your hands. '}<AfterBlast state={state} /></>} />;
+    case 'over': {
+      const won = state.winnerId === me, host = nameOf(state, state.hostId);
+      const next = hosting ? <button className="press" onClick={() => send({ type: 'again' })}>Play again</button> : host && <p>{host} can start another game.</p>;
+      return won
+        ? <Winner name="You" verb="win" note="Employee of the month. Still has both hands.">{next}</Winner>
+        : <Winner name={nameOf(state, state.winnerId) || 'Nobody'} verb="wins" note="Your boots are at reception.">{next}</Winner>;
+    }
   }
 }
+
+// "I'm playing too": only needs a nickname. The server opens the room and gives
+// back an ordinary seat in it, so from there on this is any other player's
+// page, at the address everyone else joins with.
+export function HostAndPlay() {
+  const { state, me, error, online, send, clearError } = useGame('player');
+  const [asked, setAsked] = useState<{ name: string } | null>(null);
+  const [name, setName] = useState('');
+  useEffect(() => { if (asked && online) send({ type: 'host', name: asked.name }); }, [asked, online, send]);
+  useEffect(() => { if (me && state) location.replace(`#${state.roomId}`); }, [me, state]);
+  return (
+    <>
+      <main className="clock-in">
+        <div className="slab-edge" /><div className="slab" />
+        <h1 className="shout cut"><span>Clock in</span></h1>
+        <Bomb mood={0} pose="stand" className="hero" />
+        <form onSubmit={e => { e.preventDefault(); clearError(); if (name.trim()) setAsked({ name: name.trim() }); }}>
+          <NameBox value={name} onChange={setName} autoFocus />
+          {error && ERRORS[error] && <p className="error" role="alert">{ERRORS[error]}</p>}
+          <button className="press">Open the room</button>
+        </form>
+      </main>
+      <Reconnecting online={online} />
+    </>
+  );
+}
+
+const NameBox = ({ value, onChange, autoFocus }: { value: string; onChange: (name: string) => void; autoFocus: boolean }) => (
+  <label>Your nickname<input value={value} onChange={e => onChange(e.target.value)} maxLength={NAME_MAX} autoComplete="off" autoCorrect="off" spellCheck={false} autoFocus={autoFocus} required /></label>
+);
 
 function Join({ room, name: lastName, error, onJoin }: { room: string; name: string; error: ErrorCode | null; onJoin: (room: string, name: string) => void }) {
   const [code, setCode] = useState(room);
@@ -75,7 +118,7 @@ function Join({ room, name: lastName, error, onJoin }: { room: string; name: str
       <Bomb mood={0} pose="stand" className="hero" />
       <form onSubmit={submit}>
         <label>Room code<input ref={codeBox} className="shout" value={code} onChange={e => setCode(e.target.value)} maxLength={4} autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} autoFocus={room === ''} required /></label>
-        <label>Your nickname<input value={name} onChange={e => setName(e.target.value)} maxLength={NAME_MAX} autoComplete="off" autoCorrect="off" spellCheck={false} autoFocus={room !== ''} required /></label>
+        <NameBox value={name} onChange={setName} autoFocus={room !== ''} />
         {error && ERRORS[error] && <p className="error" role="alert">{ERRORS[error]}</p>}
         <button className="press">Clock in</button>
       </form>
@@ -83,13 +126,14 @@ function Join({ room, name: lastName, error, onJoin }: { room: string; name: str
   );
 }
 
-function Waiting({ mood, title, name, note }: { mood: 0 | 1 | 2 | 3 | 4; title: string; name: string; note: string }) {
+// arrival changes with every throw, which drops the bomb in again.
+function Waiting({ mood, title, name, note, arrival }: { mood: 0 | 1 | 2 | 3 | 4; title: string; name: string; note: string; arrival?: string }) {
   const { W, H } = useSize();
   const soundOn = useSoundOn();
   return (
     <main className="waiting">
       <Art svg={useMemo(() => rays(W, H), [W, H])} className="fill" />
-      <Bomb mood={mood} className="hero" />
+      <Bomb key={arrival} mood={mood} className={arrival ? 'hero thrown-in' : 'hero'} />
       <div className="plate" role="status">
         <p>{title}</p>
         <div><Fit className="shout" max={H * 0.13}>{name}</Fit></div>
@@ -99,21 +143,29 @@ function Waiting({ mood, title, name, note }: { mood: 0 | 1 | 2 | 3 | 4; title: 
   );
 }
 
+// How the bomb got to whoever has it. Reads on into their name.
+function howItGotThere(state: Seen, me: string) {
+  const from = state.players.find(p => p.id === state.fromId);
+  if (!from || state.move === 'start') return 'The bomb starts with';
+  const who = from.id === me ? 'You' : from.name;
+  if (state.move === 'pass') return `${who} threw it to`;
+  return from.connected ? `${who} held it too long. Now it's with` : `${who} left. Now it's with`;
+}
+
 function LiveWaiting({ state, me }: { state: Seen; me: string }) {
-  const mine = state.fromId === me;
-  const note = mine && state.move === 'forced' ? 'You held it too long.' : mine ? 'Not your problem any more.' : 'Look busy. It could be you next.';
-  return <Waiting mood={useMood(state)} title="The bomb is with" name={nameOf(state, state.holderId)} note={`${aliveCount(state)} left. ${note}`} />;
+  const note = state.fromId === me && state.move === 'pass' ? 'Not your problem any more.' : 'Look busy. It could be you next.';
+  return <Waiting mood={useMood(state)} title={howItGotThere(state, me)} name={nameOf(state, state.holderId)} note={`${aliveCount(state)} left. ${note}`} arrival={`${state.roundId}/${state.passSeq}`} />;
 }
 
 const BOOTS = `<svg viewBox="-110 -120 220 160" overflow="visible"><path d="M-46 -50q-22 -20 0 -36t0 -30M44 -50q20 -18 0 -34" fill="none" stroke="#f3e6c8" stroke-width="8" stroke-linecap="round"/>${boot(-46, 0, 0, -1)}${boot(46, 0)}</svg>`;
-function Out({ state }: { state: Seen }) {
+function Out({ state, me }: { state: Seen; me: string }) {
   const { H } = useSize();
   return (
     <main className="out">
       <h1 className="shout">You're out</h1>
       <Art svg={BOOTS} className="boots" />
       <div className="plate" role="status">
-        <p>The bomb is with</p>
+        <p>{howItGotThere(state, me)}</p>
         <div><Fit className="shout" max={H * 0.1}>{nameOf(state, state.holderId)}</Fit></div>
         <p>{aliveCount(state)} left. Enjoy the show.</p>
       </div>
@@ -131,6 +183,7 @@ function Holding({ state, me, onPass }: { state: Seen; me: string; onPass: (targ
   const screen = useRef<HTMLElement>(null);
   const task = state.task!;
   const Task = TASKS[task.kind];
+  const from = state.move === 'start' ? '' : nameOf(state, state.fromId);
 
   useEffect(() => {
     navigator.vibrate?.([80, 60, 160]);
@@ -151,7 +204,10 @@ function Holding({ state, me, onPass }: { state: Seen; me: string; onPass: (targ
   if (done) return <Choose state={state} me={me} mood={mood} onPass={onPass} />;
   return (
     <main className={`holding ${task.kind}`} ref={screen}>
-      <h1 className="shout cut"><span>You have</span><span>the bomb</span></h1>
+      <div className="head">
+        <h1 className="shout cut"><span>You have</span><span>the bomb</span></h1>
+        <p>{from ? `${state.move === 'pass' ? 'Thrown by' : 'Dropped by'} ${from}` : 'It starts with you'}</p>
+      </div>
       <Bomb mood={mood} className="holder" />
       <Task key={slips} seed={task.seed + slips * 7919} onDone={onDone} onWrong={onWrong} />
     </main>
