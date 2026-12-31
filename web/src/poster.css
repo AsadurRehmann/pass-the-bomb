@@ -1,4 +1,8 @@
-@font-face { font-family: Archivo; src: url(/fonts/archivo.woff2) format('woff2'); font-weight: 100 900; font-stretch: 62% 125%; font-display: block; }
+/* Made from Archivo with only the weights and widths used here. Rare letters are
+   apart, so only a name that needs them loads them. swap: on a slow phone, plain
+   letters now beat no letters. */
+@font-face { font-family: Archivo; src: url(/fonts/archivo-latin.woff2) format('woff2'); font-weight: 700 900; font-stretch: 62% 88%; font-display: swap; unicode-range: U+0000-00FF, U+2000-22FF, U+FEFF; }
+@font-face { font-family: Archivo; src: url(/fonts/archivo-ext.woff2) format('woff2'); font-weight: 700 900; font-stretch: 62% 88%; font-display: swap; unicode-range: U+0100-1FFF; }
 :root { --ink: #16120e; --cream: #f3e6c8; --red: #d3261a; --mustard: #e9a91c; }
 * { box-sizing: border-box; margin: 0; }
 html, body, #root { height: 100%; }

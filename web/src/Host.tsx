@@ -16,14 +16,14 @@ export function Host() {
   // A timer can go missing. Every ping makes the server look for overdue ones,
   // so ping often during a game.
   const [playing, setPlaying] = useState(false);
-  const { state, online, replaced, send, pingMs } = useGame('host', '', stats || playing ? 2000 : undefined);
+  const { state, online, weak, busy, replaced, ask, pingMs } = useGame('host', '', stats || playing ? 2000 : undefined, playing);
   const nowPlaying = state?.phase === 'live' || state?.phase === 'exploded';
   useEffect(() => setPlaying(nowPlaying), [nowPlaying]);
   if (replaced) return <main className="notice"><h1 className="shout">This room is on another screen</h1><p>Close this one, or reload to bring it back here.</p></main>;
   if (!state) return <main className="notice"><h1 className="shout">Opening the factory</h1><Reconnecting online={online} /></main>;
   return (
     <>
-      {state.phase === 'lobby' && <Lobby state={state} onStart={() => send({ type: 'start' })} />}
+      {state.phase === 'lobby' && <Lobby state={state} starting={busy?.type === 'start'} onStart={() => ask({ type: 'start', roomId: state.roomId })} />}
       {state.phase === 'live' && <Floor state={state} stats={stats} />}
       {state.phase === 'exploded' && <Explosion key={state.roundId} state={state} loud name={nameOf(state, state.victimId)} verb="is out" note={<AfterBlast state={state} />} />}
       {state.phase === 'over' && (
@@ -32,7 +32,7 @@ export function Host() {
         </Winner>
       )}
       <Stats state={state} pingMs={pingMs} open={stats} onToggle={() => setStats(open => !open)} />
-      <Reconnecting online={online} />
+      <Reconnecting online={online} weak={weak} />
     </>
   );
 }

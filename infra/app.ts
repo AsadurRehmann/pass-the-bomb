@@ -71,7 +71,7 @@ function lambda(id: string, entry: string, handler: string, environment: Record<
     entry, handler, role, logGroup, environment,
     runtime: Runtime.NODEJS_24_X,
     architecture: Architecture.ARM_64,
-    memorySize: 1024,
+    memorySize: 1769, // a whole processor, which costs about the same because it finishes sooner
     timeout: Duration.seconds(10),
     bundling: { minify: true, externalModules: [] },
     ...extra,

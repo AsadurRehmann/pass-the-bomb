@@ -77,7 +77,10 @@ export function shake(el: Element | null, size: number, ms: number) {
 
 export const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-export function Reconnecting({ online }: { online: boolean }) {
+const BARS = `<svg viewBox="0 0 30 22"><path d="M2 15h6v5H2z" fill="#d3261a" stroke="#16120e" stroke-width="3"/><path d="M12 9h6v11h-6zM22 2h6v18h-6z" fill="none" stroke="#16120e" stroke-width="3"/></svg>`;
+
+// Says when the connection is gone, and more quietly when it is only slow.
+export function Reconnecting({ online, weak = false }: { online: boolean; weak?: boolean }) {
   // A short blip is not worth a banner.
   const [show, setShow] = useState(false);
   useEffect(() => {
@@ -85,7 +88,8 @@ export function Reconnecting({ online }: { online: boolean }) {
     const timer = setTimeout(() => setShow(true), 700);
     return () => clearTimeout(timer);
   }, [online]);
-  return show ? <p className="offline" role="status">Connection lost. Getting you back in.</p> : null;
+  if (show) return <p className="offline" role="status">Connection lost. Getting you back in.</p>;
+  return weak && online ? <p className="weak" role="status"><Art svg={BARS} />Weak connection</p> : null;
 }
 
 // Roughly how wide a name is, in ordinary letters. W and M count nearly double.

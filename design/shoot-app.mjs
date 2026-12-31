@@ -73,6 +73,17 @@ const scenes = {
   'phone-terms': { me: 0, state: live(40, 0, 1, task('terms')) },
   'phone-choose': { me: 0, state: live(40, 0, 1, task('terms')), solve: true },
   'phone-choose-few': { me: 0, state: live(4, 0, 1, task('terms')), solve: true },
+  'phone-throwing': { me: 0, state: live(40, 0, 1, task('terms')), solve: true, throwTo: 5, wait: 700 },
+  'phone-throwing-few': { me: 0, state: live(4, 0, 1, task('terms')), solve: true, throwTo: 2, wait: 2200 },
+  'phone-throwing-slow': { me: 0, state: live(40, 0, 1, task('terms')), solve: true, throwTo: 5, wait: 2200 },
+  'phone-refused': { me: 0, state: live(40, 0, 1, task('terms')), solve: true, throwTo: 5, refuseThrow: true },
+  'phone-refused-few': { me: 0, state: live(4, 0, 1, task('terms')), solve: true, throwTo: 2, refuseThrow: true },
+  'phone-weak': { me: 0, state: live(40, 0, 1, task('stroop')), slow: 2600, wait: 2500 },
+  'phone-weak-choose': { me: 0, state: live(40, 0, 1, task('terms')), solve: true, slow: 2600, wait: 2500 },
+  'phone-weak-waiting': { me: 2, state: live(40, 0, 2), slow: 2600, wait: 2500 },
+  'host-weak': { state: live(40, 0, 14), slow: 2600, wait: 2500 },
+  'party-weak': { me: 1, state: party(live(12, 8, 2)), slow: 2600, wait: 2500 },
+  'party-weak-lobby': { me: 0, state: party(snap('lobby', people(12))), slow: 2600, wait: 2500 },
   'phone-boom': { me: 0, state: snap('exploded', people(40, some), { victimId: 'p0' }), at: 190 },
   'phone-out': { me: 0, state: snap('exploded', people(40, some), { victimId: 'p0' }) },
   'phone-other-out': { me: 1, state: snap('exploded', people(40, some), { victimId: 'p2' }) },
@@ -110,7 +121,9 @@ async function shoot(name, scene, size) {
     if (down) return ws.close();
     ws.onMessage(raw => {
       const m = JSON.parse(raw), say = o => ws.send(JSON.stringify(o));
-      if (m.type === 'ping') return setTimeout(() => say({ type: 'pong' }), 40);
+      if (m.type === 'ping') return setTimeout(() => say({ type: 'pong' }), scene.slow ?? 40);
+      if (m.type === 'shown' || m.type === 'solved') return;
+      if (m.type === 'pass') return scene.refuseThrow && say({ type: 'refused', roundId: m.roundId, passSeq: m.passSeq, targetId: m.targetId, state: scene.state });
       if (m.type === 'join' && scene.refuse) return say({ type: 'error', code: scene.refuse });
       if (m.type === 'host') say({ type: 'hosting', roomId: 'KTMW', secret: 's' });
       if (m.type === 'rejoin') say({ type: 'joined', roomId: 'KTMW', playerId: m.playerId, secret: 's' });
@@ -132,6 +145,7 @@ async function shoot(name, scene, size) {
   await page.evaluate(() => document.fonts.ready);
   if (scene.stats && await page.isVisible('.stats button')) await page.click('.stats button');
   if (scene.solve) await page.locator('.agree button').click();
+  if (scene.throwTo) await page.click(`.victims button >> nth=${scene.throwTo}`);
   if (scene.refuse) { await page.fill('input >> nth=1', 'Bartholomew'); await page.click('.press'); await page.waitForSelector('.error'); }
   if (scene.click) { await page.waitForTimeout(1500); await page.click(`text=${scene.click}`); }
   await page.waitForTimeout(scene.wait ?? (scene.at !== undefined ? 700 : scene.drop ? 2800 : 1700));

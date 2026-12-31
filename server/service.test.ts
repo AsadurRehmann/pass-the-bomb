@@ -1,8 +1,9 @@
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import type { ServerMessage, Snapshot } from '../shared/messages.ts';
+import { applyChange, changeBetween, follow } from '../shared/changes.ts';
+import type { Change, ServerMessage, Snapshot } from '../shared/messages.ts';
 import { FUSE_MIN_S, MOOD_STARTS_MS } from '../shared/constants.ts';
-import { SETTINGS, type Settings, type Timer } from './game.ts';
+import { SETTINGS, toSnapshot, type Settings, type Timer } from './game.ts';
 import { createService, parse, type Outside, type Store } from './service.ts';
 import { dynamoStore } from './aws/dynamo-store.ts';
 import { memoryStore } from './memory-store.ts';
@@ -36,7 +37,8 @@ function makeSetup(memory: Store = memoryStore(), lobbyPauseMs = 20, settings = 
   const say = (c: string, m: object) => service.onMessage(c, JSON.stringify(m));
   const all = (c: string) => inbox.get(c) ?? [];
   const last = <T extends ServerMessage['type']>(c: string, type: T) => all(c).filter(m => m.type === type).at(-1) as Extract<ServerMessage, { type: T }>;
-  const state = (c = 'host') => all(c).filter((m): m is Snapshot => m.type === 'state').reduce((a, b) => (b.version > a.version ? b : a));
+  // What this phone has on its screen, put together from everything it was sent.
+  const state = (c = 'host') => { const f = follow(); let s!: Snapshot; for (const m of all(c)) if (m.type === 'state' || m.type === 'change' || m.type === 'refused') s = f.take(m.type === 'refused' ? m.state : m) ?? s; return s; };
   async function startGame(...names: string[]) {
     await say('host', { type: 'host' });
     const { roomId } = last('host', 'hosting');
@@ -154,12 +156,12 @@ describe('connections', () => {
 
   it('keeps a game going on keepalives alone when every timer is lost', async () => {
     const t = makeSetup();
-    await t.startGame('Ann', 'Bob', 'Cat');
+    const roomId = await t.startGame('Ann', 'Bob', 'Cat');
     const clock = vi.spyOn(Date, 'now');
     let now = performance.timeOrigin + performance.now();
     for (let i = 0; i < 40 && t.state().phase !== 'over'; i++) {
       clock.mockReturnValue((now += 6000));
-      await Promise.all(['host', 'Ann', 'Bob'].map(c => t.say(c, { type: 'ping' })));
+      await Promise.all(['host', 'Ann', 'Bob'].map(c => t.say(c, { type: 'ping', roomId })));
     }
     clock.mockRestore();
     expect(t.state().phase).toBe('over');
@@ -178,7 +180,7 @@ describe('connections', () => {
   ])('with timers missing: %s', (_, missing) => {
     it.each([['the big screen', ['host']], ['only phones', ['p0', 'p1', 'p2', 'p3', 'p4', 'p5']]])('%s pinging is enough to finish the game', async (_, pinging) => {
       const t = makeSetup(undefined, 0, SETTINGS);
-      await t.startGame('p0', 'p1', 'p2', 'p3', 'p4', 'p5');
+      const roomId = await t.startGame('p0', 'p1', 'p2', 'p3', 'p4', 'p5');
       const clock = vi.spyOn(Date, 'now');
       const began = Date.now();
       let now = began, n = 0, roundId = t.state().roundId, roundAt = now, longest = 0, seen = -1, caughtAt = now;
@@ -192,7 +194,7 @@ describe('connections', () => {
         const s = t.state();
         if (s.phase === 'live' && s.passSeq !== seen) { seen = s.passSeq; caughtAt = now; await t.say(t.nameOf(s.holderId)!, { type: 'shown', roundId: s.roundId, passSeq: s.passSeq }); collect(); }
         else if (s.phase === 'live' && now - caughtAt >= 3000 && !s.stuck) { const to = s.players.find(p => p.alive && p.id !== s.holderId)!; await t.say(t.nameOf(s.holderId)!, { type: 'pass', roundId: s.roundId, passSeq: s.passSeq, targetId: to.id }); collect(); }
-        if ((now - began) % 2000 < 1000) { for (const c of pinging) await t.say(c, { type: 'ping' }); collect(); }
+        if ((now - began) % 2000 < 1000) { for (const c of pinging) await t.say(c, { type: 'ping', roomId }); collect(); }
         if (t.state().roundId !== roundId) { longest = Math.max(longest, now - roundAt); roundId = t.state().roundId; roundAt = now; }
       }
       clock.mockRestore();
@@ -402,6 +404,168 @@ describe('hosting and playing', () => {
   });
 });
 
+// Slow and broken networks: answers get lost, arrive late, twice or in the
+// wrong order, and phones ask again.
+describe('bad networks', () => {
+  const throwIt = (t: ReturnType<typeof makeSetup>, from: string, to: string, over = {}) => { const { roomId, roundId, passSeq } = t.state(); return t.say(from, { type: 'pass', roomId, roundId, passSeq, targetId: t.idOf(to), ...over }); };
+
+  it('shows every phone exactly what the server knows, all through a game', async () => {
+    const t = makeSetup(undefined, 0);
+    let n = 7;
+    t.outside.random = () => (n = (n * 16807) % 2147483647) / 2147483647;
+    const names = ['Ann', 'Bob', 'Cat', 'Dan', 'Eve'];
+    const roomId = await t.startGame(...names);
+    for (let i = 0; i < 60 && t.state().phase !== 'over'; i++) {
+      const s = t.state();
+      if (s.phase === 'exploded') await t.service.onTimer(t.timers.findLast(x => x.type === 'next')!);
+      else if (i % 4 === 3) await t.service.onTimer(t.timers.findLast(x => x.type === 'fuse')!);
+      else await throwIt(t, t.nameOf(s.holderId)!, s.players.find(p => p.alive && p.id !== s.holderId)!.name);
+      const truth = { ...toSnapshot((await t.store.getRoom(roomId))!, 0), elapsedMs: 0 };
+      for (const c of ['host', ...names]) expect({ ...t.state(c), elapsedMs: 0 }).toEqual(truth);
+    }
+    expect(t.state().phase).toBe('over');
+    expect(t.all('Ann').filter(m => m.type === 'change').length).toBeGreaterThan(10);
+  });
+
+  it('sends a pass in a few hundred bytes, with nothing secret in it', async () => {
+    const t = makeSetup(undefined, 0, SETTINGS);
+    await t.startGame('Ann', 'Bob', 'Cat');
+    await throwIt(t, 'Ann', 'Bob');
+    await t.service.onTimer({ ...t.timers.find(x => x.type === 'fuse')! } as Timer);
+    const changes = JSON.stringify(t.all('Cat').filter(m => m.type === 'change'));
+    expect(JSON.stringify(t.last('Cat', 'change')).length).toBeLessThan(400);
+    for (const word of ['secret', 'connId', 'key', 'windowMs', 'shownAt', 'overtime', 'blastAt', 'dueAt', 'fuse', 'delayMs']) expect(changes).not.toContain(word);
+  });
+
+  it('puts late, doubled and mixed-up changes together correctly', async () => {
+    const t = makeSetup(undefined, 0);
+    await t.startGame('Ann', 'Bob', 'Cat');
+    for (const [from, to] of [['Ann', 'Bob'], ['Bob', 'Cat'], ['Cat', 'Ann'], ['Ann', 'Cat']] as const) await throwIt(t, from, to);
+    const first = t.last('Cat', 'state'), [a, b, c, d] = t.all('Cat').filter((m): m is Change => m.type === 'change');
+    const f = follow();
+    f.take(first);
+    expect(f.take(c!)).toBeNull();
+    expect(f.take(c!)).toBeNull();
+    expect(f.behind()).toBe(true);
+    expect(f.take(a!)!.version).toBe(a!.version);
+    expect(f.take(a!)).toBeNull();
+    expect(f.take(d!)).toBeNull();
+    expect(f.take(b!)).toEqual(t.state('Cat'));
+    expect(f.behind()).toBe(false);
+    // A full snapshot also fills any hole, and an older one is ignored.
+    const g = follow();
+    expect(g.take(b!)).toBeNull();
+    expect(g.take(t.state('Cat'))).toEqual(t.state('Cat'));
+    expect(g.behind()).toBe(false);
+    expect(g.take(first)).toBeNull();
+  });
+
+  it('describes a change only when the old picture can be built on', async () => {
+    const t = makeSetup(undefined, 0);
+    await t.startGame('Ann', 'Bob', 'Cat');
+    const before = t.state();
+    const after = { ...before, version: before.version + 3, elapsedMs: 9, passSeq: 8, players: before.players.map((p, i) => (i ? p : { ...p, connected: false })) };
+    const change = changeBetween(before, after)!;
+    expect(applyChange(before, change)).toEqual(after);
+    expect(change.players).toHaveLength(1);
+    expect(changeBetween(after, before)).toBeNull();
+    expect(changeBetween({ ...before, players: before.players.slice(1) }, after)).toBeNull();
+    expect(changeBetween({ ...before, phase: 'lobby' }, after)).toBeNull();
+  });
+
+  it('counts a throw once, however often it is repeated', async () => {
+    const t = makeSetup(undefined, 0, SETTINGS);
+    await t.startGame('Ann', 'Bob', 'Cat');
+    const { roomId, roundId, passSeq } = t.state(), same = { roundId, passSeq, targetId: t.idOf('Bob') };
+    await throwIt(t, 'Ann', 'Bob');
+    // The answer was lost and the line broke. The phone says it again on a new one.
+    await t.service.onDisconnect('Ann');
+    const { playerId, secret } = t.last('Ann', 'joined');
+    await t.say('Ann-2', { type: 'rejoin', roomId, playerId, secret });
+    await Promise.all([1, 2, 3].map(() => t.say('Ann-2', { type: 'pass', roomId, ...same })));
+    expect(t.state()).toMatchObject({ passSeq: passSeq + 1, passes: 1 });
+    expect(t.nameOf(t.state().holderId)).toBe('Bob');
+    // Even when the bomb has come back to Ann in the meantime.
+    await throwIt(t, 'Bob', 'Ann');
+    await t.say('Ann-2', { type: 'pass', roomId, ...same });
+    expect(t.nameOf(t.state().holderId)).toBe('Ann');
+  });
+
+  it('says clearly when a throw did not count, and shows what is true', async () => {
+    const t = makeSetup(undefined, 0);
+    await t.startGame('Ann', 'Bob', 'Cat');
+    await t.service.onDisconnect('Bob');
+    const { roundId, passSeq } = t.state();
+    await throwIt(t, 'Ann', 'Bob');
+    expect(t.last('Ann', 'refused')).toMatchObject({ roundId, passSeq, targetId: t.idOf('Bob'), state: { holderId: t.idOf('Ann'), passSeq } });
+    expect(t.last('Cat', 'refused')).toBeUndefined();
+  });
+
+  it('gives a repeated join the same seat, also on a new connection', async () => {
+    const t = makeSetup();
+    await t.say('host', { type: 'host' });
+    const { roomId } = t.last('host', 'hosting'), key = 'k'.repeat(32);
+    await t.say('a', { type: 'join', roomId, name: 'Ann', key });
+    await t.say('b', { type: 'join', roomId, name: 'Ann', key });
+    expect(t.last('b', 'joined')).toEqual(t.last('a', 'joined'));
+    expect(t.last('a', 'replaced')).toBeTruthy();
+    // Also once the game is on, as the answer may have been lost just then.
+    await t.say('c', { type: 'join', roomId, name: 'Cat', key: 'c'.repeat(32) });
+    await t.say('host', { type: 'start' });
+    await t.say('b2', { type: 'join', roomId, name: 'Ann', key });
+    expect(t.last('b2', 'joined').playerId).toBe(t.last('a', 'joined').playerId);
+    expect(t.state().players).toHaveLength(2);
+    // Someone else's key, a short one or none opens nothing.
+    for (const other of [{ key: 'x'.repeat(32) }, { key: 'k' }, {}]) await t.say('thief', { type: 'join', roomId, name: 'Ann', ...other });
+    expect(t.last('thief', 'joined')).toBeUndefined();
+    expect(JSON.stringify(t.all('thief').concat(t.all('c')))).not.toContain(key);
+  });
+
+  it('sends everything again on request, but only to someone in the room', async () => {
+    const t = makeSetup(undefined, 0);
+    const roomId = await t.startGame('Ann', 'Bob', 'Cat');
+    await throwIt(t, 'Ann', 'Bob');
+    await t.say('Cat', { type: 'sync', roomId });
+    expect(t.last('Cat', 'state')).toMatchObject({ version: t.state().version, holderId: t.idOf('Bob') });
+    await t.say('thief', { type: 'sync', roomId });
+    expect(t.all('thief')).toEqual([{ type: 'error', code: 'not-here' }]);
+  });
+
+  it('never believes a message about who sent it', async () => {
+    const t = makeSetup(undefined, 0, SETTINGS);
+    const roomId = await t.startGame('Ann', 'Bob', 'Cat');
+    const before = await t.store.getRoom(roomId), told = t.sent(), { roundId, passSeq } = t.state();
+    for (const c of ['thief', 'Bob', 'host']) {
+      await throwIt(t, c, 'Cat', { playerId: t.idOf('Ann') });
+      for (const type of ['shown', 'solved']) await t.say(c, { type, roomId, roundId, passSeq, playerId: t.idOf('Ann') });
+    }
+    for (const type of ['start', 'again', 'ping']) await t.say('thief', { type, roomId });
+    expect(await t.store.getRoom(roomId)).toEqual(before);
+    expect(t.sent() - told).toBe(3 + 2 + 1); // only answers to whoever asked
+  });
+
+  it('lets only people in the room wake a late timer, and reads nothing for a plain ping', async () => {
+    const t = makeSetup(undefined, 0);
+    const roomId = await t.startGame('Ann', 'Bob', 'Cat');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+    const reads = vi.spyOn(t.store, 'getRoom');
+    await t.say('Ann', { type: 'ping' });
+    expect(reads).not.toHaveBeenCalled();
+    await t.say('thief', { type: 'ping', roomId });
+    expect(t.state().phase).toBe('live');
+    await t.say('Ann', { type: 'ping', roomId });
+    expect(t.state().phase).toBe('exploded');
+    clock.mockRestore();
+  });
+
+  it('still understands a page from before this version', async () => {
+    const t = makeSetup(undefined, 0);
+    await t.startGame('Ann', 'Bob', 'Cat');
+    await throwIt(t, 'Ann', 'Bob', { roomId: undefined });
+    expect(t.nameOf(t.state().holderId)).toBe('Bob');
+  });
+});
+
 describe('why someone cannot join', () => {
   const code = async (t: ReturnType<typeof makeSetup>, roomId: string, name = 'Zed') => { await t.say('late', { type: 'join', roomId, name }); return t.last('late', 'error')?.code; };
 
@@ -438,16 +602,17 @@ describe('over real sockets', () => {
   it('40 bots play a whole game to one winner', async () => {
     const server = await startWsServer({ settings: { fuseMinS: 0.06, fuseMaxS: 0.06, windowMs: { runaway: 40, stroop: 40, terms: 40 }, minWindowMs: 20, overtimeThrows: 5, showLimitMs: 15, throwGraceMs: 0, explosionPauseMs: 10, timerStepMs: 1 } });
     stop = server.stop;
-    const host = new WebSocket(server.url);
+    const host = new WebSocket(server.url), game = follow();
     const result = await new Promise<Snapshot>((resolve, reject) => {
       let started = false;
       host.on('error', reject);
       host.on('open', () => host.send(JSON.stringify({ type: 'host' })));
       host.on('message', data => {
-        const m = JSON.parse(String(data)) as ServerMessage;
-        if (m.type === 'hosting') addBots({ url: server.url, roomId: m.roomId, count: 40, thinkMs: [5, 35] });
-        if (m.type === 'state' && m.players.length === 40 && !started) { started = true; host.send(JSON.stringify({ type: 'start' })); }
-        if (m.type === 'state' && m.phase === 'over') resolve(m);
+        const got = JSON.parse(String(data)) as ServerMessage;
+        if (got.type === 'hosting') addBots({ url: server.url, roomId: got.roomId, count: 40, thinkMs: [5, 35] });
+        const m = got.type === 'state' || got.type === 'change' ? game.take(got) : null;
+        if (m?.players.length === 40 && !started) { started = true; host.send(JSON.stringify({ type: 'start' })); }
+        if (m?.phase === 'over') resolve(m);
       });
     });
     expect(result.players.filter(p => p.alive).map(p => p.id)).toEqual([result.winnerId]);

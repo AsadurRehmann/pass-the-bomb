@@ -4,11 +4,13 @@ import { LINES, type Cause } from '../shared/certificates.ts';
 import type { Death, ErrorCode, Phase, Snapshot, TaskKind } from '../shared/messages.ts';
 import { EXPLOSION_PAUSE_MS, FUSE_MAX_S, FUSE_MIN_S, HOST_GRACE_MS, MAX_PLAYERS, MAX_TIMERS, MIN_WINDOW_MS, NAME_MAX, OVERTIME_THROWS, SCREEN_GRACE_MS, SHOW_LIMIT_MS, THROW_GRACE_MS, WINDOW_MS } from '../shared/constants.ts';
 
-export type Player = { id: string; name: string; secret: string; connId: string | null; alive: boolean };
+// key came with the join, so the same phone asking twice gets one seat. Secret.
+export type Player = { id: string; name: string; secret: string; key?: string; connId: string | null; alive: boolean };
 
 export type Room = {
   id: string;
-  version: number;
+  version: number; // of the stored room, for the conditional write
+  told?: number; // of what players can see. Missing in rooms from an older version.
   hostSecret: string;
   hostConnId: string | null; // the projector
   hostGoneAt: number | null; // since when the projector has been away
@@ -84,9 +86,11 @@ const IGNORED = refuse('ignored');
 const TASKS: TaskKind[] = ['runaway', 'stroop', 'terms'];
 
 // Work on a copy, and count the version up so clients can spot old snapshots.
-function change(room: Room, edit: (next: Room) => Timer[] | void): Change {
+// quiet: nobody can see a difference, so nobody needs to be told.
+function change(room: Room, edit: (next: Room) => Timer[] | void, quiet = false): Change {
   const next = structuredClone(room);
   next.version++;
+  next.told = told(room) + (quiet ? 0 : 1);
   let timers = edit(next) ?? [];
   // Our timers start each other, and AWS's protection against endless chains is
   // off for them. This is the hard stop: at the cap the game ends, whatever the
@@ -99,6 +103,8 @@ function change(room: Room, edit: (next: Room) => Timer[] | void): Change {
   return { ok: true, room: next, timers };
 }
 
+export const told = (room: Room) => room.told ?? room.version;
+export const newSeat = (name: string, connId: string, world: World, key?: string): Player => ({ id: world.newId().slice(0, 8), name, secret: world.newId(), ...(key && { key }), connId, alive: true });
 const pick = <T>(list: T[], world: World): T | undefined => list[Math.floor(world.random() * list.length)];
 const find = (room: Room, id: string | null) => room.players.find(p => p.id === id);
 const isPlaying = (room: Room) => room.phase === 'live' || room.phase === 'exploded';
@@ -106,7 +112,7 @@ const isHere = (p: Player) => p.alive && p.connId !== null;
 
 export function createRoom(id: string, hostConnId: string | null, world: World): Room {
   return {
-    id, version: 1, hostSecret: world.newId(), hostConnId, hostGoneAt: null, creatorId: null, creatorGoneAt: null, standInId: null, phase: 'lobby', players: [],
+    id, version: 1, told: 1, hostSecret: world.newId(), hostConnId, hostGoneAt: null, creatorId: null, creatorGoneAt: null, standInId: null, phase: 'lobby', players: [],
     roundId: null, passSeq: 0, passes: 0, holderId: null, move: 'start', fromId: null, task: null,
     roundStartedAt: 0, holdStartedAt: 0, holdDueAt: 0, windowMs: 0, shownAt: null, solved: false, overtime: null, blastAt: 0, dueAt: 0, victimId: null, goneIds: [], deaths: [], winnerId: null, stopped: null, timers: 0,
   };
@@ -122,7 +128,7 @@ const isNameOk = (name: string) => name !== '' && [...name].length <= NAME_MAX;
 export function createPlayingRoom(id: string, connId: string, rawName: string, world: World): Result {
   const name = cleanName(rawName);
   if (!isNameOk(name)) return refuse('bad-name');
-  const creator = { id: world.newId(), name, secret: world.newId(), connId, alive: true };
+  const creator = newSeat(name, connId, world);
   return { ok: true, room: { ...createRoom(id, null, world), players: [creator], creatorId: creator.id }, timers: [] };
 }
 
@@ -149,9 +155,12 @@ export function again(room: Room): Result {
   });
 }
 
-export function join(room: Room, connId: string, rawName: string, world: World): Result {
+export function join(room: Room, connId: string, rawName: string, world: World, key?: string): Result {
   // The phone asked twice because our first answer got lost. It is already in.
   if (room.players.some(p => p.connId === connId)) return change(room, () => {});
+  // It is already in, but its connection broke before it heard so.
+  const mine = key && room.players.find(p => p.key === key);
+  if (mine) return rejoin(room, connId, mine.id, mine.secret, world);
   if (room.phase !== 'lobby') return refuse('started');
   const name = cleanName(rawName);
   if (!isNameOk(name)) return refuse('bad-name');
@@ -162,7 +171,7 @@ export function join(room: Room, connId: string, rawName: string, world: World):
   const others = room.players.filter(p => p !== same);
   if (others.length >= MAX_PLAYERS) return refuse('full');
   return change(room, next => {
-    next.players = [...others, { id: world.newId(), name, secret: world.newId(), connId, alive: true }];
+    next.players = [...others, newSeat(name, connId, world, key)];
     if (needsHost(next, world.now)) next.standInId = nextStandIn(next);
   });
 }
@@ -224,14 +233,14 @@ export function shown(room: Room, senderId: string, intent: Omit<PassIntent, 'ta
   return change(room, next => {
     next.shownAt = world.now;
     if (next.overtime !== null) return [blastTimer(next, world)];
-  });
+  }, true);
 }
 
 // The holder's phone says the task is done and they are choosing. Trusted no more
 // than it needs to be: it only changes what their certificate says.
 export function solved(room: Room, senderId: string, intent: Omit<PassIntent, 'targetId'>): Result {
   const allowed = room.phase === 'live' && room.holderId === senderId && room.roundId === intent.roundId && room.passSeq === intent.passSeq && room.task !== null && !room.solved;
-  return allowed ? change(room, next => { next.solved = true; }) : IGNORED;
+  return allowed ? change(room, next => { next.solved = true; }, true) : IGNORED;
 }
 
 // connId is whichever connection closed. If the player already came back on a
@@ -441,7 +450,7 @@ function finish(room: Room, winnerId: string | null, stopped: Room['stopped'] = 
 export function toSnapshot(room: Room, now: number): Snapshot {
   return {
     type: 'state',
-    version: room.version,
+    version: told(room),
     roomId: room.id,
     phase: room.phase,
     players: room.players.map(p => ({ id: p.id, name: p.name, alive: p.alive, connected: p.connId !== null })),

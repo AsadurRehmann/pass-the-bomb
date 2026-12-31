@@ -1,6 +1,7 @@
 // Plays one whole game with bots and reports how it went.
 // Usage: npm run simulate -- wss://xxxx.cloudfront.net/ws [players]
 import WebSocket from 'ws';
+import { follow } from '../shared/changes.ts';
 import type { ServerMessage, Snapshot } from '../shared/messages.ts';
 import { addBots } from './bots.ts';
 
@@ -20,17 +21,20 @@ function note(s: Snapshot) {
   if (at) at.last = now; else seen.set(s.version, { first: now, last: now });
 }
 
-const host = new WebSocket(url);
+const host = new WebSocket(url), game = follow();
 const send = (m: object) => host.send(JSON.stringify(m));
 host.on('open', () => send({ type: 'host' }));
-setInterval(() => { if (host.readyState === WebSocket.OPEN) send({ type: 'ping' }); }, 2000); // like the projector
+setInterval(() => { if (host.readyState === WebSocket.OPEN) send({ type: 'ping', roomId: state?.roomId }); }, 2000); // like the projector
 host.on('error', e => finish(`Host connection failed: ${e.message}`));
 host.on('close', () => finish('Host was disconnected'));
 host.on('message', data => {
-  const m = JSON.parse(String(data)) as ServerMessage;
-  if (!m.type) return void problems.push(`Gateway error: ${String(data).slice(0, 120)}`);
-  if (m.type === 'hosting') { console.log(`Room ${m.roomId} open after ${secs(began)}`); addBots({ url, roomId: m.roomId, count, onState: note }); }
-  if (m.type !== 'state' || (state && m.version <= state.version)) return;
+  const got = JSON.parse(String(data)) as ServerMessage;
+  if (!got.type) return void problems.push(`Gateway error: ${String(data).slice(0, 120)}`);
+  if (got.type === 'hosting') { console.log(`Room ${got.roomId} open after ${secs(began)}`); addBots({ url, roomId: got.roomId, count, onState: note }); }
+  if (got.type !== 'state' && got.type !== 'change') return;
+  const m = game.take(got);
+  if (game.behind()) setTimeout(() => { if (game.behind()) send({ type: 'sync', roomId: state?.roomId }); }, 500);
+  if (!m) return;
   note(m);
   const before = state;
   state = m;

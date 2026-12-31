@@ -10,7 +10,7 @@ import { joinLink } from './route.ts';
 const phoneOrigin = () => (['localhost', '127.0.0.1'].includes(location.hostname) && __LAN_ADDRESS__ ? `${location.protocol}//${__LAN_ADDRESS__}:${location.port}` : location.origin);
 
 // The same lobby for a projector and for a host who plays. me is that player.
-export function Lobby({ state, me, onStart }: { state: Seen; me?: string; onStart: () => void }) {
+export function Lobby({ state, me, starting, onStart }: { state: Seen; me?: string; starting: boolean; onStart: () => void }) {
   const link = joinLink(phoneOrigin(), state.roomId);
   const qr = useMemo(() => {
     const { modules } = QRCode.create(link, { errorCorrectionLevel: 'M' });
@@ -37,7 +37,7 @@ export function Lobby({ state, me, onStart }: { state: Seen; me?: string; onStar
         <h2 className="shout">{here ? `${here} on shift` : 'Nobody yet'}</h2>
         <ol>{state.players.map(p => <li key={p.id} className={p.connected ? '' : 'away'} style={{ '--letters': letters(p.name) + (p.id === me ? 5 : 0) } as React.CSSProperties}>{p.name}{p.id === me && ' (you)'}</li>)}</ol>
         {import.meta.env.DEV && <button className="bots" onClick={() => void fetch(`/dev/bots?room=${state.roomId}&count=5`, { method: 'POST' })}>Add 5 bots (testing only)</button>}
-        <button className="press" disabled={here < 2} onClick={onStart}>{here < 2 ? 'Needs two' : 'Light the fuse'}</button>
+        <button className="press" disabled={here < 2 || starting} onClick={onStart}>{here < 2 ? 'Needs two' : starting ? 'Lighting…' : 'Light the fuse'}</button>
       </section>
     </main>
   );

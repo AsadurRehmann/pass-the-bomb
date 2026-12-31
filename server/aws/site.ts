@@ -14,32 +14,54 @@ const SECURITY = {
   'referrer-policy': 'no-referrer',
 };
 
-type File = { body: string; base64: boolean; headers: Record<string, string> };
-const kept = new Map<string, Promise<File>>(); // files that never change, so 40 phones cost one read
+type File = { body: string; headers: Record<string, string> };
+const kept = new Map<string, Promise<File>>(); // so 40 phones cost one read
+const PAGE_MS = 10_000; // the page itself may change, so read it again after this
+let pageAt = 0;
 
-async function load(key: string, type: string, forever: boolean): Promise<File> {
-  const { Body } = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
-  const bytes = await Body!.transformToByteArray();
+const read = async (key: string) => (await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }))).Body!.transformToByteArray();
+
+async function load(key: string, type: string, brotli: boolean): Promise<File> {
   const zip = type !== TYPES.woff2; // fonts are already compressed
+  const forever = key !== 'index.html';
+  // The deploy leaves a .br next to each file, squeezed harder than there is time for here.
+  const bytes = zip ? (brotli ? await read(`${key}.br`) : gzipSync(await read(key))) : await read(key);
   return {
-    body: Buffer.from(zip ? gzipSync(bytes) : bytes).toString('base64'),
-    base64: true,
-    headers: { 'content-type': type, 'cache-control': forever ? 'public,max-age=31536000,immutable' : 'no-cache', ...(zip && { 'content-encoding': 'gzip' }), ...SECURITY },
+    body: Buffer.from(bytes).toString('base64'),
+    headers: { 'content-type': type, vary: 'accept-encoding', 'cache-control': forever ? 'public,max-age=31536000,immutable' : 'no-cache', ...(zip && { 'content-encoding': brotli ? 'br' : 'gzip' }), ...SECURITY },
   };
 }
 
+function file(key: string, type: string, brotli: boolean) {
+  if (key === 'index.html' && Date.now() - pageAt > PAGE_MS) {
+    kept.delete('index.html/true');
+    kept.delete('index.html/false');
+    pageAt = Date.now();
+  }
+  const id = `${key}/${brotli}`;
+  const found = kept.get(id) ?? load(key, type, brotli);
+  kept.set(id, found);
+  found.catch(() => kept.delete(id));
+  return found;
+}
+
+const typeOf = (key: string) => (/^(index\.html|(assets|fonts)\/[\w.-]+)$/.test(key) ? TYPES[key.split('.').at(-1)!] : undefined);
+
+// Read what every phone will ask for while the Lambda is still starting.
+const ready = (async () => {
+  const page = new TextDecoder().decode(await read('index.html'));
+  await Promise.all(['index.html', ...[...page.matchAll(/(?:src|href)="\/([^"]+)"/g)].map(m => m[1]!)].map(key => { const type = typeOf(key); return type && file(key, type, true); }));
+})().catch(() => {}); // then each request reads for itself
+
 export async function onRequest(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
+  await ready;
   const key = event.rawPath === '/' ? 'index.html' : event.rawPath.slice(1);
-  const type = /^(index\.html|(assets|fonts)\/[\w.-]+)$/.test(key) ? TYPES[key.split('.').at(-1)!] : undefined;
+  const type = typeOf(key);
   if (!type) return { statusCode: 404, headers: SECURITY, body: 'Not here.' };
-  const forever = key !== 'index.html';
-  const file = kept.get(key) ?? load(key, type, forever);
-  if (forever) kept.set(key, file);
   try {
-    const { body, base64, headers } = await file;
-    return { statusCode: 200, headers, body, isBase64Encoded: base64 };
+    const { body, headers } = await file(key, type, /\bbr\b/.test(event.headers['accept-encoding'] ?? ''));
+    return { statusCode: 200, headers, body, isBase64Encoded: true };
   } catch (e) {
-    kept.delete(key);
     // Without permission to list the bucket, a missing file reads as "forbidden".
     if (e instanceof NoSuchKey || (e instanceof S3ServiceException && e.name === 'AccessDenied')) return { statusCode: 404, headers: SECURITY, body: 'Not here.' };
     throw e;

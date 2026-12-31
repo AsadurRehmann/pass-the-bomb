@@ -1,5 +1,4 @@
 import { networkInterfaces } from 'node:os';
-import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 // The address phones on the same Wi-Fi can reach, for the QR code.
@@ -12,7 +11,9 @@ function lanAddress() {
 }
 
 export default defineConfig(({ command }) => ({
-  plugins: [react()],
+  // Preact is React's API in a tenth of the size, which matters on mobile data.
+  oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } },
+  resolve: { alias: { 'react-dom/client': 'preact/compat/client', react: 'preact/compat' } },
   define: { __LAN_ADDRESS__: JSON.stringify(command === 'serve' ? lanAddress() : '') },
   server: {
     host: true,

@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { MAX_PLAYERS, NAME_MAX } from '../../shared/constants.ts';
 import type { ErrorCode } from '../../shared/messages.ts';
 import { boot } from './art.ts';
 import { AfterBlast, Explosion, rays, whyStopped, Winner } from './endings.tsx';
-import { Lobby } from './Lobby.tsx';
+import { later } from './later.ts';
 import { Certificate, deathOf } from './Certificate.tsx';
-import { useGame, type Seen } from './net.ts';
+import { useGame, type Refused, type Seen } from './net.ts';
 import { aliveCount, Art, Bomb, Fit, letters, nameOf, Reconnecting, reducedMotion, shake, useDanger, useMood, useSize } from './parts.tsx';
 import { useSoundOn, useTicking } from './sound.ts';
 import { TASKS } from './tasks/index.ts';
+
+// Only whoever hosts needs the lobby, with its QR code.
+const Lobby = lazy(later(() => import('./Lobby.tsx').then(m => ({ default: m.Lobby }))));
 
 export type Pending = { room: string; name: string };
 
@@ -26,28 +29,32 @@ const ERRORS: Partial<Record<ErrorCode, string>> = {
 export function Phone({ room, name, pending, onJoin }: { room: string; name: string; pending: Pending | null; onJoin: (pending: Pending | null) => void }) {
   // Without a big screen, the players' own pings catch timers that go missing.
   const [pingEvery, setPingEvery] = useState<number>();
-  const { state, me, error, online, replaced, send, clearError } = useGame('player', room, pingEvery);
-  const watching = state && !state.bigScreen && (state.phase === 'live' || state.phase === 'exploded');
-  const often = !watching ? undefined : state.hostId === me ? 2000 : 5000;
+  const game = useGame('player', room, pingEvery, pingEvery !== undefined);
+  const { state, me, error, online, weak, busy, replaced, ask } = game;
+  const playing = state && (state.phase === 'live' || state.phase === 'exploded');
+  const often = !playing ? undefined : state.bigScreen ? 10_000 : state.hostId === me ? 2000 : 5000;
   useEffect(() => setPingEvery(often), [often]);
   useAwake(me !== null);
   useEffect(() => {
-    if (pending?.room === room && online && send({ type: 'join', roomId: room, name: pending.name })) onJoin(null);
-  }, [pending, online, room, send, onJoin]);
+    if (pending?.room !== room) return;
+    ask({ type: 'join', roomId: room, name: pending.name });
+    onJoin(null);
+  }, [pending, room, ask, onJoin]);
 
   if (replaced) return <main className="notice"><h1 className="shout">You opened the game somewhere else</h1><p>Play there, or reload to play here.</p></main>;
   if (!me || !state) {
     return (
       <>
-        <Join room={room} name={name} error={error} onJoin={(code, name) => { clearError(); onJoin({ room: code, name }); }} />
-        <Reconnecting online={online} />
+        <Join room={room} name={name} error={error} joining={busy?.type === 'join'} onJoin={(code, name) => onJoin({ room: code, name })} />
+        <Reconnecting online={online} weak={weak} />
       </>
     );
   }
-  return <><Playing state={state} me={me} send={send} /><Reconnecting online={online} /></>;
+  return <><Playing game={game} state={state} me={me} /><Reconnecting online={online} weak={weak} /></>;
 }
 
-function Playing({ state, me, send }: { state: Seen; me: string } & Pick<ReturnType<typeof useGame>, 'send'>) {
+function Playing({ game, state, me }: { game: ReturnType<typeof useGame>; state: Seen; me: string }) {
+  const { ask, mention, busy, refused } = game, { roomId } = state;
   const my = state.players.find(p => p.id === me);
   if (!my) return null;
   const hosting = state.hostId === me;
@@ -55,13 +62,14 @@ function Playing({ state, me, send }: { state: Seen; me: string } & Pick<ReturnT
   const loud = !state.bigScreen;
   switch (state.phase) {
     case 'lobby':
-      if (hosting) return <Lobby state={state} me={me} onStart={() => send({ type: 'start' })} />;
+      if (hosting) return <Suspense fallback={<main className="notice"><h1 className="shout">Opening the factory</h1></main>}><Lobby state={state} me={me} starting={busy?.type === 'start'} onStart={() => ask({ type: 'start', roomId })} /></Suspense>;
       return <Waiting mood={0} title="You are on shift" name={my.name} note={`${state.players.filter(p => p.connected).length} clocked in. Waiting for ${nameOf(state, state.hostId) || 'the host'} to start.`} />;
     case 'live':
       if (state.holderId === me) {
-        const hold = { roundId: state.roundId!, passSeq: state.passSeq }, onShown = () => send({ type: 'shown', ...hold });
+        const hold = { roomId, roundId: state.roundId!, passSeq: state.passSeq }, onShown = () => mention({ type: 'shown', ...hold });
         if (state.stuck) return <Stuck key={`${state.roundId}/${state.passSeq}`} state={state} onShown={onShown} />;
-        return <Holding key={`${state.roundId}/${state.passSeq}`} state={state} me={me} onShown={onShown} onSolved={() => send({ type: 'solved', ...hold })} onPass={targetId => send({ type: 'pass', ...hold, targetId })} />;
+        return <Holding key={`${state.roundId}/${state.passSeq}`} state={state} me={me} onShown={onShown} onSolved={() => mention({ type: 'solved', ...hold })}
+          throwing={busy?.type === 'pass' ? busy.targetId : null} refused={refused} onPass={targetId => ask({ type: 'pass', ...hold, targetId })} />;
       }
       return my.alive ? <LiveWaiting state={state} me={me} /> : <Out state={state} me={me} />;
     case 'exploded':
@@ -69,7 +77,7 @@ function Playing({ state, me, send }: { state: Seen; me: string } & Pick<ReturnT
       return <Explosion key={state.roundId} state={loud ? state : undefined} loud={loud} name={nameOf(state, state.victimId)} verb="is out" note={<>{my.alive && 'You still have your hands. '}<AfterBlast state={state} /></>} />;
     case 'over': {
       const won = state.winnerId === me, host = nameOf(state, state.hostId);
-      const next = hosting ? <button className="press" onClick={() => send({ type: 'again' })}>Play again</button> : host && <p>{host} can start another game.</p>;
+      const next = hosting ? <button className="press" disabled={busy?.type === 'again'} onClick={() => ask({ type: 'again', roomId })}>{busy?.type === 'again' ? 'Resetting…' : 'Play again'}</button> : host && <p>{host} can start another game.</p>;
       return won
         ? <Winner name="You" verb="win" note="Employee of the month. Still has both hands.">{next}</Winner>
         : <Winner name={nameOf(state, state.winnerId) || 'Nobody'} verb="wins" note={whyStopped(state, false) ?? 'Your boots are at reception.'}>{next}</Winner>;
@@ -81,10 +89,9 @@ function Playing({ state, me, send }: { state: Seen; me: string } & Pick<ReturnT
 // back an ordinary seat in it, so from there on this is any other player's
 // page, at the address everyone else joins with.
 export function HostAndPlay() {
-  const { state, me, error, online, send, clearError } = useGame('player');
-  const [asked, setAsked] = useState<{ name: string } | null>(null);
+  const { state, me, error, online, weak, busy, ask } = useGame('player');
   const [name, setName] = useState('');
-  useEffect(() => { if (asked && online) send({ type: 'host', name: asked.name }); }, [asked, online, send]);
+  useEffect(() => { void import('./Lobby.tsx').catch(() => {}); }, []); // they will need it next
   useEffect(() => { if (me && state) location.replace(`#${state.roomId}`); }, [me, state]);
   return (
     <>
@@ -92,13 +99,13 @@ export function HostAndPlay() {
         <div className="slab-edge" /><div className="slab" />
         <h1 className="shout cut"><span>Clock in</span></h1>
         <Bomb mood={0} pose="stand" className="hero" />
-        <form onSubmit={e => { e.preventDefault(); clearError(); if (name.trim()) setAsked({ name: name.trim() }); }}>
+        <form onSubmit={e => { e.preventDefault(); if (name.trim()) ask({ type: 'host', name: name.trim() }); }}>
           <NameBox value={name} onChange={setName} autoFocus />
           {error && ERRORS[error] && <p className="error" role="alert">{ERRORS[error]}</p>}
-          <button className="press">Open the room</button>
+          <button className="press" disabled={busy !== null}>{busy ? 'Opening…' : 'Open the room'}</button>
         </form>
       </main>
-      <Reconnecting online={online} />
+      <Reconnecting online={online} weak={weak} />
     </>
   );
 }
@@ -107,7 +114,7 @@ const NameBox = ({ value, onChange, autoFocus }: { value: string; onChange: (nam
   <label>Your nickname<input value={value} onChange={e => onChange(e.target.value)} maxLength={NAME_MAX} autoComplete="off" autoCorrect="off" spellCheck={false} autoFocus={autoFocus} required /></label>
 );
 
-function Join({ room, name: lastName, error, onJoin }: { room: string; name: string; error: ErrorCode | null; onJoin: (room: string, name: string) => void }) {
+function Join({ room, name: lastName, error, joining, onJoin }: { room: string; name: string; error: ErrorCode | null; joining: boolean; onJoin: (room: string, name: string) => void }) {
   const [code, setCode] = useState(room);
   const [name, setName] = useState(lastName);
   const codeBox = useRef<HTMLInputElement>(null);
@@ -123,7 +130,7 @@ function Join({ room, name: lastName, error, onJoin }: { room: string; name: str
         <label>Room code<input ref={codeBox} className="shout" value={code} onChange={e => setCode(e.target.value)} maxLength={4} autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} autoFocus={room === ''} required /></label>
         <NameBox value={name} onChange={setName} autoFocus={room !== ''} />
         {error && ERRORS[error] && <p className="error" role="alert">{ERRORS[error]}</p>}
-        <button className="press">Clock in</button>
+        <button className="press" disabled={joining}>{joining ? 'Clocking in…' : 'Clock in'}</button>
       </form>
     </main>
   );
@@ -207,7 +214,9 @@ function Stuck({ state, onShown }: { state: Seen; onShown: () => void }) {
 
 // First the task, then the choice. The server only hears about the pass. Any
 // slip shakes the screen and restarts the task while the fuse keeps burning.
-function Holding({ state, me, onShown, onSolved, onPass }: { state: Seen; me: string; onShown: () => void; onSolved: () => void; onPass: (targetId: string) => void }) {
+type Throw = { throwing: string | null; refused: Refused | null; onPass: (targetId: string) => void };
+
+function Holding({ state, me, onShown, onSolved, throwing, refused, onPass }: { state: Seen; me: string; onShown: () => void; onSolved: () => void } & Throw) {
   const mood = useMood(state), danger = useDanger(state);
   useTicking(true, mood, danger);
   useShown(onShown);
@@ -234,7 +243,7 @@ function Holding({ state, me, onShown, onSolved, onPass }: { state: Seen; me: st
     );
   }, []);
 
-  if (done) return <Choose state={state} me={me} mood={mood} danger={danger} onPass={onPass} />;
+  if (done) return <Choose state={state} me={me} mood={mood} danger={danger} throwing={throwing} refused={refused} onPass={onPass} />;
   return (
     <main className={`holding ${task.kind}`} ref={screen}>
       <div className="head">
@@ -247,23 +256,34 @@ function Holding({ state, me, onShown, onSolved, onPass }: { state: Seen; me: st
   );
 }
 
-function Choose({ state, me, mood, danger, onPass }: { state: Seen; me: string; mood: 0 | 1 | 2 | 3 | 4; danger: number; onPass: (id: string) => void }) {
-  const [thrownAt, setThrownAt] = useState<string | null>(null);
+// Throwing is shown at once, and stays until the server says it counted. If the
+// server refuses, the names come back with the reason.
+function Choose({ state, me, mood, danger, throwing, refused, onPass }: { state: Seen; me: string; mood: 0 | 1 | 2 | 3 | 4; danger: number } & Throw) {
+  const [slow, setSlow] = useState(false);
+  const [last, setLast] = useState<string | null>(null);
+  useEffect(() => {
+    setSlow(false);
+    if (throwing === null) return;
+    const timer = setTimeout(() => setSlow(true), 1500);
+    return () => clearTimeout(timer);
+  }, [throwing]);
+  const failed = throwing === null && refused?.roundId === state.roundId && refused.passSeq === state.passSeq;
+  useEffect(() => { if (failed) navigator.vibrate?.(150); }, [failed]);
   // The tap that caught the runaway button ends on this screen, on top of some
   // name. Only a press that also began here may choose. Keyboards have detail 0.
   const pressed = useRef(false);
-  // Any answer from the server that leaves us holding means: choose again.
-  useEffect(() => setThrownAt(null), [state.receivedAt]);
   const others = state.players.filter(p => p.alive && p.id !== me);
   const anyone = others.some(p => p.connected);
   const columns = others.length > 16 ? 3 : others.length > 5 ? 2 : 1;
   return (
     <main className={columns === 3 ? 'choose many' : 'choose'} onPointerDown={() => { pressed.current = true; }}>
-      <header><h1 className="shout cut"><span>Pick your</span> <span>victim</span></h1><Bomb mood={mood} danger={danger} className="hero" /></header>
+      <header><h1 className="shout cut" aria-live="polite">{throwing ? <span>Throwing…</span> : <><span>Pick your</span> <span>victim</span></>}</h1><Bomb mood={mood} danger={danger} className={throwing ? 'hero thrown-off' : 'hero'} /></header>
+      {slow && <p className="slow" role="status">Slow connection. Still trying.</p>}
+      {failed && anyone && <p className="error" role="alert">That throw did not count. {nameOf(state, last) || 'They'} cannot take it. Pick someone else.</p>}
       {!anyone && <p className="error" role="status">Nobody else is here. Hold on.</p>}
       <div className="victims" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
         {others.map(p => (
-          <button key={p.id} disabled={!p.connected || thrownAt !== null} className={thrownAt === p.id ? 'thrown' : ''} style={{ '--letters': Math.max(6, letters(p.name)), '--columns': columns } as React.CSSProperties} onClick={e => { if (!pressed.current && e.detail !== 0) return; setThrownAt(p.id); onPass(p.id); }}>{p.name}</button>
+          <button key={p.id} disabled={!p.connected || throwing !== null} className={throwing === p.id ? 'thrown' : ''} style={{ '--letters': Math.max(6, letters(p.name)), '--columns': columns } as React.CSSProperties} onClick={e => { if (!pressed.current && e.detail !== 0) return; setLast(p.id); onPass(p.id); }}>{p.name}</button>
         ))}
       </div>
     </main>

@@ -2,8 +2,9 @@
 //   -- --cdn           serves the site with CloudFront, once AWS has verified the account
 // npm run aws:destroy  deletes everything it made, and checks that it is gone
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
+import { brotliCompressSync } from 'node:zlib';
 import { ASSET_BUCKET_PREFIX, REGION, STACK_NAME } from './names.ts';
 
 const OUTPUTS = 'cdk.out/outputs.json';
@@ -40,10 +41,14 @@ function deploy() {
   if (!cdn) env.VITE_WS_URL = SocketUrl;
   node('node_modules/vite/bin/vite.js', 'build', 'web');
 
+  // Squeezed as hard as possible here, so the site only has to pass it on.
+  for (const name of readdirSync('web/dist', { recursive: true, encoding: 'utf8' })) if (/\.(html|js|css)$/.test(name)) writeFileSync(`web/dist/${name}.br`, brotliCompressSync(readFileSync(`web/dist/${name}`)));
+
   // Scripts are named by content and the font never changes, so cache them for good.
   // The page itself is always checked again.
-  show('s3', 'sync', 'web/dist', `s3://${SiteBucket}`, '--exclude', 'index.html', '--cache-control', 'public,max-age=31536000,immutable', '--only-show-errors');
+  show('s3', 'sync', 'web/dist', `s3://${SiteBucket}`, '--exclude', 'index.html*', '--cache-control', 'public,max-age=31536000,immutable', '--only-show-errors');
   show('s3', 'cp', 'web/dist/index.html', `s3://${SiteBucket}/index.html`, '--cache-control', 'no-cache', '--only-show-errors');
+  show('s3', 'cp', 'web/dist/index.html.br', `s3://${SiteBucket}/index.html.br`, '--cache-control', 'no-cache', '--only-show-errors');
   console.log(`\n  Play:  ${url}\n`);
 }
 

@@ -52,7 +52,7 @@ Sign in with the AWS CLI first (`aws login`). It deploys to Mumbai (`ap-south-1`
 
 ## How it works
 
-- **Web app:** React, TypeScript and Vite. One app for hosts and players.
+- **Web app:** Preact, TypeScript and Vite. One app for hosts and players.
 - **Server:** API Gateway WebSocket, Lambda and DynamoDB, with SQS delayed messages as timers. Another small Lambda serves the website from a private S3 bucket.
 - **Fair play:** the server owns all game state. Players' devices only ask, and only the current holder can pass. The fuse time is never sent to any screen.
 - **Same rules everywhere:** the rules are pure functions in `server/game.ts`, used by both the local server and AWS.
@@ -60,7 +60,7 @@ Sign in with the AWS CLI first (`aws login`). It deploys to Mumbai (`ap-south-1`
 ```
 shared/   message types and constants
 server/   game rules, local server, bots, and the AWS handlers in aws/
-web/      the React app
+web/      the web app
 infra/    the CDK stack and the deploy script
 design/   the original mock screens and the screenshot scripts
 ```

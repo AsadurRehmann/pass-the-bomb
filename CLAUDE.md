@@ -72,7 +72,7 @@ Both views also need a visible reconnecting state. The projector must stay reada
 
 ## Stack
 
-- Frontend: React, TypeScript (strict), Vite. One app with a host route and a player route.
+- Frontend: Preact through its React layer (import from `react` as usual), TypeScript (strict), Vite. One app with a host route and a player route.
 - Backend: AWS CDK in TypeScript, region `ap-south-1`. API Gateway WebSocket, Lambda, DynamoDB, SQS delayed messages, S3, and CloudFront once the account is verified.
 - Tests: Vitest **(default)**.
 
@@ -80,13 +80,14 @@ Layout **(default)**, one npm package:
 
 ```
 shared/   WebSocket message types and constants, used by web and server
+          changes.ts    works out what changed, and puts it back together
 server/   game.ts       the rules, pure functions, no I/O
           service.ts    connects the rules to a store, timers and sockets through interfaces
           ws-server.ts  local stand-in for AWS: memory, setTimeout, ws
           bots.ts       pretend players, ordinary WebSocket clients
           aws/          Lambda handlers, the DynamoDB store and the site server
           simulate.ts   plays a whole game with bots against any server
-web/      React app. Addresses are in src/route.ts: / is home, #host the projector,
+web/      The app. src/link.ts keeps the connection, src/net.ts the seat. Addresses are in src/route.ts: / is home, #host the projector,
           #new asks how to host, #play hosts from a player's seat, #join asks for a code, #KTMW is a phone joining room KTMW
 design/   the original mock screens and the screenshot scripts
 infra/    app.ts (the CDK stack) and run.ts (deploy and destroy)
@@ -117,6 +118,17 @@ Node runs the server's TypeScript directly, so imports need the `.ts` ending and
 - A throttled message is lost, so clients repeat a request after 3 seconds without an answer. Every request must stay safe to repeat.
 
 Prefer platform features over new dependencies.
+
+### Slow networks
+
+Most of any wait is distance: a round trip to Mumbai is about 170 ms from the owner's connection, and the server adds about 25 ms to a pass. So save round trips and bytes before server time.
+
+- **Downloads:** a phone needs about 62 KB. The projector (`Host.tsx`) and the lobby with its QR code are separate files, loaded only by whoever hosts. Check the sizes `npm run build` prints before adding a dependency.
+- **Compression:** the deploy makes a `.br` next to every script, style and page. The site Lambda only passes them on.
+- **Caching:** everything except the page is cached for a year. Files in `web/public` have no hash in their name, so a changed font needs a new name.
+- **Fonts:** `web/public/fonts` holds Archivo cut down to weights 700 to 900 and widths 62% to 88%, with rare letters in a second file. The complete font is in `design/fonts`. Any other weight or width needs a new cut.
+- **Waking up:** a phone pings as soon as it connects, so the Lambdas are awake before a nickname is typed. No paid always-on capacity.
+- **Weak connection:** the tag shows after two answers in a row over 0.9 seconds, or one over 2 seconds. One slow answer may only be a cold start.
 
 ## Server rules (do not break these)
 
@@ -159,20 +171,29 @@ A failed condition here is normal. Treat it as success so SQS does not retry.
 - **Our timers are a loop on purpose:** fuse, next round, fuse. Lambda stops such a chain after about 16 runs. That blocked the fuse of round 9 and froze a 40-bot game, with no error in our logs, only the `RecursiveInvocationsDropped` metric. We first blamed late delivery by AWS, which was wrong.
 - So `OnTimer`, and only that function, has `recursiveLoop: ALLOW`. Our own limits replace that protection: an old timer changes nothing and sends nothing, every game stops at `MAX_TIMERS` (1,000, a full game uses up to about 480 in a model), at most 20 `OnTimer` runs at once, messages expire after 5 minutes, and an alarm emails when there are over 1,000 runs in 5 minutes. Keep all of these if you touch the timers.
 - The alarm address is `ALARM_EMAIL` in `.env`, which git ignores. Deploying without it removes the email.
-- Expect zero dropped runs and zero "A timer was lost" lines in the log of a full game. `catchUp` is only the backup. The projector pings every 2 seconds during a game (without one, a playing host pings every 2 seconds and the others every 5), so a late fuse goes off within about 3 seconds.
+- Expect zero dropped runs and zero "A timer was lost" lines in the log of a full game. `catchUp` is only the backup. The projector pings every 2 seconds during a game (phones every 10. Without a big screen, a playing host pings every 2 seconds and the others every 5), so a late fuse goes off within about 3 seconds.
 - Queue the timer *before* the state write that makes it valid. An orphan message is harmless, but a live round without a fuse is stuck forever.
+
+**Actions**
+- Every action is safe to repeat. A pass is named by its `roundId` and `passSeq`, a join by a random `key`: the same key gets the same seat, so it is as secret as the seat's own secret and never leaves the server.
+- The phone shows an action at once ("Throwing…") and repeats it every 3 seconds, also on a new connection, until the server answers. A pass that does not count gets `refused`, and the phone says so.
+- `roomId` in a message only says where to look, which saves a database read. Who is asking always comes from the connection in the room item. A ping without `roomId` reads nothing.
 
 **Connections**
 - `$disconnect` is best effort and can be late or missing. The hold limit is the real safety net.
 - A `410 Gone` when sending means that player is disconnected. Handle it the same way as `$disconnect`.
 - An old connection closing must not disconnect a player who has already reconnected on a new one. Compare `connectionId`.
 - Phones lock and Wi-Fi drops. The client reconnects with backoff and reclaims its seat using a random secret kept in browser storage. The host reclaims its room the same way.
+- When the screen or the network comes back, the phone asks for everything again (`sync`) and opens a new connection if nothing arrives within 1.5 seconds.
 - API Gateway closes idle connections after 10 minutes, so send a small keepalive.
 
 **Broadcasts**
 - Write state first, then broadcast. Send to all connections in parallel, and never let one dead phone block the rest.
-- Send a full public snapshot with `version`. Clients drop anything older than what they have, because arrival order is not guaranteed.
-- Never include secrets, connection IDs or fuse data in a snapshot.
+- During a game, send only what changed (`change`, about 170 bytes instead of 4 KB). Each change names the version it builds on. A phone keeps early ones, and asks for everything if a gap stays open for 0.4 seconds.
+- In the lobby, and to anyone who joins, returns or asks, send the full public snapshot with `version`. Clients drop anything older than what they have, because arrival order is not guaranteed.
+- That public version is `told`, not the room's own `version`. `shown` and `solved` do not raise it, because a gap would tell everyone that something secret happened.
+- The new holder and the thrower are told first. All 41 messages share one HTTP/2 connection.
+- Never include secrets, connection IDs or fuse data in a snapshot or a change.
 
 **Before class:** check the account's Lambda concurrency quota in `ap-south-1`. New accounts can have a very low limit, and 40 people scan the QR code at once.
 

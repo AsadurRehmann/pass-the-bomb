@@ -47,22 +47,39 @@ export type Snapshot = {
   hostId: string | null; // the player with the controls now, if a player hosts
 };
 
+// Only what is different from the snapshot with version `from`.
+export type Change = {
+  type: 'change';
+  from: number;
+  version: number;
+  elapsedMs: number;
+  set: Partial<Omit<Snapshot, 'type' | 'version' | 'elapsedMs' | 'players' | 'deaths'>>;
+  players?: (Partial<PublicPlayer> & { id: string })[];
+  deaths?: Death[]; // new ones, to add at the end
+};
+
+// Everything here is safe to repeat. A pass is named by its round and passSeq, a
+// join by its key, and the others only work in one phase. roomId only says
+// where to look: who is asking always comes from the connection itself.
 export type ClientMessage =
   | { type: 'host'; roomId?: string; secret?: string } // a projector, no seat
   | { type: 'host'; name: string } // a new room, hosted from a player's seat
-  | { type: 'join'; roomId: string; name: string }
+  | { type: 'join'; roomId: string; name: string; key?: string } // key: random, so asking again gets the same seat
   | { type: 'rejoin'; roomId: string; playerId: string; secret: string }
-  | { type: 'start' }
-  | { type: 'again' } // same room, new game
-  | { type: 'shown'; roundId: string; passSeq: number } // the holder can see their task
-  | { type: 'solved'; roundId: string; passSeq: number } // and has finished it, for the certificate only
-  | { type: 'pass'; roundId: string; passSeq: number; targetId: string }
-  | { type: 'ping' };
+  | { type: 'start'; roomId?: string }
+  | { type: 'again'; roomId?: string } // same room, new game
+  | { type: 'shown'; roomId?: string; roundId: string; passSeq: number } // the holder can see their task
+  | { type: 'solved'; roomId?: string; roundId: string; passSeq: number } // and has finished it, for the certificate only
+  | { type: 'pass'; roomId?: string; roundId: string; passSeq: number; targetId: string }
+  | { type: 'sync'; roomId: string } // send me everything again
+  | { type: 'ping'; roomId?: string }; // with a room, also looks for lost timers there
 
-export type ErrorCode = 'no-room' | 'started' | 'full' | 'name-taken' | 'bad-name' | 'too-few' | 'bad-seat';
+export type ErrorCode = 'no-room' | 'started' | 'full' | 'name-taken' | 'bad-name' | 'too-few' | 'bad-seat' | 'not-here';
 
 export type ServerMessage =
   | Snapshot
+  | Change
+  | { type: 'refused'; roundId: string; passSeq: number; targetId: string; state: Snapshot } // that pass did not count
   | { type: 'hosting'; roomId: string; secret: string }
   | { type: 'joined'; roomId: string; playerId: string; secret: string }
   | { type: 'error'; code: ErrorCode }

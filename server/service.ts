@@ -1,9 +1,10 @@
 // Connects the rules to the outside world through small interfaces. The local
 // server plugs in memory and setTimeout. Lambda will plug in DynamoDB, SQS and
 // API Gateway. Nothing in this file knows which.
-import type { ClientMessage, ErrorCode, ServerMessage } from '../shared/messages.ts';
+import type { ClientMessage, ErrorCode, ServerMessage, Snapshot } from '../shared/messages.ts';
+import { changeBetween } from '../shared/changes.ts';
 import * as game from './game.ts';
-import type { Result, Room, Settings, Timer, World } from './game.ts';
+import type { Change, Refusal, Result, Room, Settings, Timer, World } from './game.ts';
 
 export type Seat = { roomId: string; playerId: string | null }; // null = the host
 
@@ -40,15 +41,15 @@ export function createService(outside: Outside) {
   // Read, apply a rule, write only if nobody else wrote first. After losing a
   // race the rule runs again on the new room, so a pass that is now out of
   // date is refused by the rule rather than forced through.
-  async function update(roomId: string, rule: (room: Room) => Result): Promise<Result> {
+  async function update(roomId: string, rule: (room: Room) => Result): Promise<(Change & { before: Room }) | Refusal> {
     for (let tries = 0; tries < MAX_TRIES; tries++) {
       const room = await store.getRoom(roomId);
       if (!room) return { ok: false, code: 'no-room' };
       const result = rule(room);
       if (!result.ok) return result;
       // Timers first. An extra timer is harmless, a round without a fuse is not.
-      for (const timer of result.timers) await outside.schedule(timer);
-      if (await store.saveRoom(result.room, room.version)) return result;
+      await Promise.all(result.timers.map(timer => outside.schedule(timer)));
+      if (await store.saveRoom(result.room, room.version)) return { ...result, before: room };
       // Wait a random moment, longer each time, so a whole class joining at
       // once spreads out instead of colliding again and again.
       await new Promise(r => setTimeout(r, Math.random() * Math.min(20 * 2 ** tries, 500)));
@@ -56,31 +57,48 @@ export function createService(outside: Outside) {
     throw new Error(`Room ${roomId} is too busy to save`);
   }
 
-  async function broadcast(room: Room) {
+  // Tells everyone what is different from before, or everything without it.
+  // Whoever just arrived already has it all.
+  async function broadcast(room: Room, before?: Room, arrived?: string) {
     // A whole class joins within seconds. Wait a moment, and if the lobby has
     // changed again by then, leave the telling to whoever changed it last.
     if (room.phase === 'lobby') {
       await new Promise(r => setTimeout(r, outside.lobbyPauseMs));
       if ((await store.getRoom(room.id))?.version !== room.version) return;
     }
-    const snapshot = game.toSnapshot(room, outside.now());
-    const connIds = [room.hostConnId, ...room.players.map(p => p.connId)].filter(id => id !== null);
-    const sent = await Promise.all(connIds.map(async id => ({ id, ok: await send(id, snapshot) })));
+    const now = outside.now(), snapshot = game.toSnapshot(room, now);
+    const change = before && changeBetween(game.toSnapshot(before, now), snapshot);
+    // Whoever has just caught or thrown the bomb is told first.
+    const first = (id: string) => Number(id === room.holderId) * 2 + Number(id === room.fromId);
+    const players = [...room.players].sort((a, b) => first(b.id) - first(a.id));
+    const connIds = [...players.map(p => p.connId), room.hostConnId].filter(id => id !== null && id !== arrived) as string[];
+    const sent = await Promise.all(connIds.map(async id => ({ id, ok: await send(id, change ?? snapshot) })));
     for (const { id, ok } of sent) if (!ok) await onDisconnect(id);
   }
 
   async function updateAndTell(roomId: string, rule: (room: Room) => Result) {
     const result = await update(roomId, rule);
-    if (result.ok) await broadcast(result.room);
+    if (result.ok) await broadcast(result.room, result.before);
     return result;
   }
 
   const fail = (connId: string, code: ErrorCode | 'ignored') =>
     code === 'ignored' ? Promise.resolve(true) : send(connId, { type: 'error', code });
 
-  async function sendState(connId: string, roomId: string) {
+  // The room itself says who is on which connection, so a message can name any
+  // room it likes: without a place in it, it gets nothing and changes nothing.
+  const playerOn = (room: Room, connId: string) => room.players.find(p => p.connId === connId);
+  const isIn = (room: Room, connId: string) => room.hostConnId === connId || playerOn(room, connId) !== undefined;
+  const asPlayer = (connId: string, rule: (room: Room, playerId: string) => Result) => (room: Room): Result => {
+    const player = playerOn(room, connId);
+    return player ? rule(room, player.id) : { ok: false, code: 'ignored' };
+  };
+
+  // What is true now. A phone we no longer count as here is told to come back in.
+  async function sendState(connId: string, roomId: string, wrap: (state: Snapshot) => ServerMessage = state => state) {
     const room = await store.getRoom(roomId);
-    if (room) await send(connId, game.toSnapshot(room, outside.now()));
+    if (room && isIn(room, connId)) await send(connId, wrap(game.toSnapshot(room, outside.now())));
+    else await send(connId, { type: 'error', code: 'not-here' });
   }
 
   // Put this connection in a seat, then send its old connection away. The rule
@@ -94,13 +112,15 @@ export function createService(outside: Outside) {
     });
     if (!result.ok) return fail(connId, result.code);
     await store.setSeat(connId, seat);
-    if (oldConnId && oldConnId !== connId) {
-      await store.deleteSeat(oldConnId);
-      await send(oldConnId, { type: 'replaced' });
-      await outside.close(oldConnId);
-    }
-    await send(connId, hello(result.room));
-    await broadcast(result.room);
+    // The newcomer gets everything at once, the others only what changed.
+    await Promise.all([dropOld(oldConnId, connId), send(connId, hello(result.room)), send(connId, game.toSnapshot(result.room, outside.now())), broadcast(result.room, result.before, connId)]);
+  }
+
+  async function dropOld(oldConnId: string | null, connId: string) {
+    if (!oldConnId || oldConnId === connId) return;
+    await store.deleteSeat(oldConnId);
+    await send(oldConnId, { type: 'replaced' });
+    await outside.close(oldConnId);
   }
 
   const newCode = () => Array.from({ length: 4 }, () => CODE_LETTERS[Math.floor(outside.random() * CODE_LETTERS.length)]).join('');
@@ -116,8 +136,7 @@ export function createService(outside: Outside) {
       const room = game.createRoom(id, connId, world());
       if (!(await store.createRoom(room))) continue;
       await store.setSeat(connId, { roomId: id, playerId: null });
-      await send(connId, { type: 'hosting', roomId: id, secret: room.hostSecret });
-      return broadcast(room);
+      return void (await Promise.all([send(connId, { type: 'hosting', roomId: id, secret: room.hostSecret }), send(connId, game.toSnapshot(room, outside.now()))]));
     }
   }
 
@@ -130,31 +149,35 @@ export function createService(outside: Outside) {
       const { room } = result, me = room.players[0]!;
       if (!(await store.createRoom(room))) continue;
       await store.setSeat(connId, { roomId: room.id, playerId: me.id });
-      await send(connId, { type: 'joined', roomId: room.id, playerId: me.id, secret: me.secret });
-      return broadcast(room);
+      return void (await Promise.all([send(connId, { type: 'joined', roomId: room.id, playerId: me.id, secret: me.secret }), send(connId, game.toSnapshot(room, outside.now()))]));
     }
   }
 
   async function join(connId: string, message: Extract<ClientMessage, { type: 'join' }>) {
-    const result = await update(message.roomId, room => game.join(room, connId, message.name, world()));
+    const result = await update(message.roomId, room => game.join(room, connId, message.name, world(), message.key));
     if (!result.ok) return fail(connId, result.code);
-    const me = result.room.players.find(p => p.connId === connId)!;
+    const me = playerOn(result.room, connId)!;
+    await dropOld(result.before.players.find(p => p.id === me.id)?.connId ?? null, connId);
     await store.setSeat(connId, { roomId: message.roomId, playerId: me.id });
-    await send(connId, { type: 'joined', roomId: message.roomId, playerId: me.id, secret: me.secret });
-    await send(connId, game.toSnapshot(result.room, outside.now()));
-    await broadcast(result.room);
+    await Promise.all([
+      send(connId, { type: 'joined', roomId: message.roomId, playerId: me.id, secret: me.secret }),
+      send(connId, game.toSnapshot(result.room, outside.now())),
+      broadcast(result.room, result.before),
+    ]);
   }
 
   async function onMessage(connId: string, raw: string) {
     const message = parse(raw);
     if (!message) return;
     if (message.type === 'ping') {
-      await send(connId, { type: 'pong' });
-      const seat = await store.getSeat(connId);
-      const late = seat && (await updateAndTell(seat.roomId, room => game.catchUp(room, world())));
+      // Without a room this only measures the connection, and reads nothing.
+      const { roomId } = message;
+      const look = roomId ? updateAndTell(roomId, room => (isIn(room, connId) ? game.catchUp(room, world()) : { ok: false, code: 'ignored' })) : undefined;
+      const [late] = await Promise.all([look, send(connId, { type: 'pong' })]);
       if (late?.ok) console.warn(`A timer was lost in room ${late.room.id}. Caught up.`);
       return;
     }
+    if (message.type !== 'host' && message.type !== 'join' && message.type !== 'rejoin') return onPlay(connId, message);
 
     const seat = await store.getSeat(connId);
     if (!seat) {
@@ -168,36 +191,40 @@ export function createService(outside: Outside) {
     }
 
     // Already seated, but asking again: our answer never arrived, so repeat it.
-    if (message.type === 'host' || message.type === 'join' || message.type === 'rejoin') {
-      const { roomId, playerId } = seat;
-      const room = await store.getRoom(roomId);
-      const me = room?.players.find(p => p.id === playerId && p.connId === connId);
-      if (room && playerId === null && room.hostConnId === connId) await send(connId, { type: 'hosting', roomId, secret: room.hostSecret });
-      if (me) await send(connId, { type: 'joined', roomId, playerId: me.id, secret: me.secret });
-      if (room) await send(connId, game.toSnapshot(room, outside.now()));
-      return;
-    }
-
-    if (message.type === 'start' || message.type === 'again') {
-      const rule = message.type === 'start' ? (room: Room) => game.start(room, world()) : game.again;
-      const result = await updateAndTell(seat.roomId, room => (game.isHost(room, connId) ? rule(room) : { ok: false, code: 'ignored' }));
-      if (!result.ok) await fail(connId, result.code);
-    }
-    if (message.type === 'shown' || message.type === 'solved') await onProgress(connId, seat, message);
-    if (message.type === 'pass' && seat.playerId !== null) {
-      const { playerId } = seat;
-      const result = await updateAndTell(seat.roomId, room =>
-        room.players.some(p => p.id === playerId && p.connId === connId) ? game.pass(room, playerId, message, world()) : { ok: false, code: 'ignored' });
-      if (!result.ok) await sendState(connId, seat.roomId); // lost a race: show them what is true now
-    }
+    const { roomId, playerId } = seat;
+    const room = await store.getRoom(roomId);
+    const me = room?.players.find(p => p.id === playerId && p.connId === connId);
+    if (room && playerId === null && room.hostConnId === connId) await send(connId, { type: 'hosting', roomId, secret: room.hostSecret });
+    if (me) await send(connId, { type: 'joined', roomId, playerId: me.id, secret: me.secret });
+    if (room) await send(connId, game.toSnapshot(room, outside.now()));
   }
 
-  // Changes nothing that anyone can see, so nobody is told.
-  async function onProgress(connId: string, { roomId, playerId }: Seat, message: Extract<ClientMessage, { type: 'shown' | 'solved' }>) {
-    await update(roomId, room => {
-      if (playerId === null || !room.players.some(p => p.id === playerId && p.connId === connId)) return { ok: false, code: 'ignored' };
-      return message.type === 'shown' ? game.shown(room, playerId, message, world()) : game.solved(room, playerId, message);
-    });
+  // Everything a player or host does once they are in. The message names the
+  // room, which saves looking up the connection first.
+  async function onPlay(connId: string, message: Exclude<ClientMessage, { type: 'host' | 'join' | 'rejoin' | 'ping' }>) {
+    const roomId = message.roomId ?? (await store.getSeat(connId))?.roomId;
+    if (!roomId) return;
+    switch (message.type) {
+      case 'sync':
+        return sendState(connId, roomId);
+      case 'start':
+      case 'again': {
+        const rule = message.type === 'start' ? (room: Room) => game.start(room, world()) : game.again;
+        const result = await updateAndTell(roomId, room => (game.isHost(room, connId) ? rule(room) : { ok: false, code: 'ignored' }));
+        if (!result.ok) await (result.code === 'ignored' ? sendState(connId, roomId) : fail(connId, result.code));
+        return;
+      }
+      // These change nothing that anyone can see, so nobody is told.
+      case 'shown':
+        return void (await update(roomId, asPlayer(connId, (room, playerId) => game.shown(room, playerId, message, world()))));
+      case 'solved':
+        return void (await update(roomId, asPlayer(connId, (room, playerId) => game.solved(room, playerId, message))));
+      case 'pass': {
+        const result = await updateAndTell(roomId, asPlayer(connId, (room, playerId) => game.pass(room, playerId, message, world())));
+        const { roundId, passSeq, targetId } = message;
+        if (!result.ok) await sendState(connId, roomId, state => ({ type: 'refused', roundId, passSeq, targetId, state }));
+      }
+    }
   }
 
   async function onDisconnect(connId: string) {
@@ -221,16 +248,19 @@ export function parse(raw: string): ClientMessage | null {
   try { m = JSON.parse(raw); } catch { return null; }
   if (typeof m !== 'object' || m === null) return null;
   const text = (...keys: string[]) => keys.every(k => typeof m[k] === 'string' && m[k].length <= 100);
+  const where = text('roomId') ? { roomId: m.roomId as string } : {};
   switch (m.type) {
-    case 'ping': return { type: 'ping' };
-    case 'start': return { type: 'start' };
-    case 'again': return { type: 'again' };
+    case 'ping': return { type: 'ping', ...where };
+    case 'start': return { type: 'start', ...where };
+    case 'again': return { type: 'again', ...where };
+    case 'sync': return text('roomId') ? { type: 'sync', roomId: m.roomId as string } : null;
     case 'host': return text('name') ? { type: 'host', name: m.name as string } : text('roomId', 'secret') ? { type: 'host', roomId: m.roomId as string, secret: m.secret as string } : { type: 'host' };
-    case 'join': return text('roomId', 'name') ? { type: 'join', roomId: (m.roomId as string).toUpperCase(), name: m.name as string } : null;
+    // A short key could be guessed, and it opens a seat. So it is ignored.
+    case 'join': return text('roomId', 'name') ? { type: 'join', roomId: (m.roomId as string).toUpperCase(), name: m.name as string, ...(text('key') && (m.key as string).length >= 32 && { key: m.key as string }) } : null;
     case 'rejoin': return text('roomId', 'playerId', 'secret') ? { type: 'rejoin', roomId: m.roomId as string, playerId: m.playerId as string, secret: m.secret as string } : null;
     case 'shown':
-    case 'solved': return text('roundId') && Number.isInteger(m.passSeq) ? { type: m.type, roundId: m.roundId as string, passSeq: m.passSeq as number } : null;
-    case 'pass': return text('roundId', 'targetId') && Number.isInteger(m.passSeq) ? { type: 'pass', roundId: m.roundId as string, passSeq: m.passSeq as number, targetId: m.targetId as string } : null;
+    case 'solved': return text('roundId') && Number.isInteger(m.passSeq) ? { type: m.type, ...where, roundId: m.roundId as string, passSeq: m.passSeq as number } : null;
+    case 'pass': return text('roundId', 'targetId') && Number.isInteger(m.passSeq) ? { type: 'pass', ...where, roundId: m.roundId as string, passSeq: m.passSeq as number, targetId: m.targetId as string } : null;
     default: return null;
   }
 }
