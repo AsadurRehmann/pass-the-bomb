@@ -16,7 +16,7 @@ A live party game for up to 40 people in one room. Everyone plays on their own d
 1. Open the link and press **Host a game**. Choose **I'm playing too** to host from your own seat, or **Big screen only** to show the game to a room. Either way you get a QR code, a room code and a join link.
 2. Players scan the QR code or open the join link, and enter a nickname. Or they open the same link, press **Join a game** and type the code. You need at least two.
 3. Press **Light the fuse**.
-4. If you get the bomb, do the task, then choose who gets it next. Passing does not reset the fuse.
+4. If you get the bomb, do the task, then choose who gets it next. Passing does not reset the fuse. The home screen has a page to practise the eight tasks.
 5. When it blows, whoever is holding it is out. The last player left wins.
 
 Only the host can start the game, and refreshing keeps you as host. If a playing host leaves, another player takes over after 10 seconds until they return. With a big screen, keep its page open for the whole game. Tap or click once to turn the sound on.

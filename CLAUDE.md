@@ -8,7 +8,7 @@ Items marked **(default)** were chosen while writing this file, not specified by
 
 ## Scope
 
-Version 1 is only what is described here, including the sound, the host stats panel and the death certificates the owner asked for later. No accounts, no chat, no extra features: no leaderboards, power-ups, avatars, settings pages, analytics or extra tasks. If something seems missing, ask before adding it.
+Version 1 is only what is described here, including the sound, the host stats panel and the death certificates the owner asked for later. No accounts, no chat, no extra features: no leaderboards, power-ups, avatars, settings pages, analytics, or tasks beyond the eight below. If something seems missing, ask before adding it.
 
 ## Game rules
 
@@ -27,9 +27,9 @@ Starting values **(default)**, kept together in one constants file:
 
 | Constant | Value | Reason |
 | --- | --- | --- |
-| Fuse | 10 to 20 s | 40 players means 39 rounds. With overtime a modelled round is about 34 s, so a full game is about 24 minutes. |
-| Window | 7 s, Terms 9 s | Task and choice together, from when the task appears. Estimated, not yet measured with people. |
-| Shortest window | 4 s | Overtime shrinks the window to this. |
+| Fuse | 10 to 20 s | 40 players means 39 rounds. With overtime a round takes 30 to 47 s, so a full game with 40 is 24 to 30 minutes. |
+| Window | 7 s, ink trap 6.5 s, Terms and balloon 7.5 s | Task and choice together, from when the task appears. Fits a slow player without a slip. Measured with pretend people, not yet with real ones. |
+| Shortest window | 5 s, Terms, balloon and popups 5.5 s | Overtime shrinks the window to this. Fits an ordinary player without a slip. Never below 4 s. |
 | Overtime throws | 5 | Then the bomb sticks to whoever has it. |
 | Show limit | 3 s | How long a slow or silent phone may take to show the task. |
 | Throw grace | 0.5 s | For a throw that was in time but still on its way. |
@@ -50,13 +50,30 @@ Nobody explodes before a realistic chance to do the task and throw. The server d
 - The hold limit is show limit + window + grace, so it can never cut a window short.
 - `windowMs`, `shownAt`, `overtime` and `blastAt` are as secret as the fuse. Snapshots only say `stuck`, and a death certificate may mention overtime once the round is over.
 
-## Tasks for version 1
+## Tasks
 
-- **Runaway button:** catch a Pass button that dodges the finger. It slips away two or three times, then tires out, so it is always catchable.
-- **Stroop trap:** a colour word printed in a different ink colour. Tap what the prompt asks for. Use colours that are distinguishable with common colour blindness.
-- **Terms and Conditions:** scroll through absurd terms to find a tiny "I agree" button. It may look tiny, but its touch area must still be usable.
+Eight, each a file in `web/src/tasks`, listed in `tasks/index.ts`. The words on screen are the whole instruction, so keep them to one short command.
 
-Every task shares one small interface (`seed` in, `onDone` out), so the holding screen does not know which task it is showing. Tasks are dealt at random by the server. A wrong move shakes the screen and restarts the task while the fuse keeps burning. It never eliminates a player by itself. The phone says when the task is done (`solved`), but that only changes the death certificate, so the server still trusts the phone. Tasks must work one-handed on a 360 px wide phone.
+| Task | On screen | What happens |
+| --- | --- | --- |
+| Runaway button | Catch the button | It dodges twice with a taunt, then tires out, so it is always catchable |
+| Ink trap (Stroop) | Tap the ink colour | Two words, two answers each. The buttons swap places once |
+| Small print (Terms) | Find the tiny "I agree" | One big fake "I agree to explode" comes first. The real one looks tiny, but its touch area is 44 px |
+| Balloon | Fill the outline | Hold to blow, let go when full. Letting go early costs nothing |
+| Don't touch | Don't touch | Three tempting popups. Any tap loses |
+| Cut a wire | Don't cut red | Three wires, two in the named colour. Cut the other one, twice |
+| Feeding time | Feed it the fish | Drag the right food into its mouth, two courses |
+| Swat the fly | Swat the fly | Two slaps, then press Pass. Pressing Pass with the fly on it loses |
+
+- Every task shares one small interface (`tools.ts`): `seed`, `tries` and `end` in, `onDone` and `onWrong` out. `Run.tsx` runs any of them, in the game and on the practice page: the stamp, the bomb's reaction, the shake and the fresh start.
+- A wrong move shakes the screen and restarts the task while the fuse keeps burning. It never eliminates a player by itself. The second try is shorter.
+- **Fair to thumbs:** taps in the first 0.25 seconds are ignored, near misses count, and grabbing where something was 0.45 seconds ago is not a mistake.
+- **Colour:** red is striped, yellow dotted, black solid and white plain, always with the name next to it.
+- The server deals them (`giveBomb`): never the same one twice in a row, for the room or for the player.
+- The phone says when the task is done (`solved`), but that only changes the death certificate, so the server still trusts the phone.
+- Tasks must work with one thumb on a 360 px wide phone, with a keyboard, and with animations off.
+- `#practice` lets anyone try any task, without a room or a server.
+- `node time-tasks.mjs` in `design/` plays every task with pretend people and prints the times against the windows. Rerun it after changing a task. `node shoot-tasks.mjs` takes the pictures.
 
 ## Screens
 
@@ -65,6 +82,8 @@ Every task shares one small interface (`seed` in, `onDone` out), so the holding 
 **No big screen:** when a player hosts, every player's own screen shows who threw to whom, explosions, who is out and the winner, and plays the boom. Hosting and joining must work on any device, so on-screen words never assume a phone or a projector.
 
 **Projector (host):** lobby with QR, live circle of players, bomb flying between them, explosion, winner.
+
+**Practice:** every task with your best time, from a small link on the home screen.
 
 **Player:** join (with clear messages for a wrong code, a full room and a started game), waiting, holding the bomb with a task, choose target, eliminated, spectating.
 
@@ -88,7 +107,7 @@ server/   game.ts       the rules, pure functions, no I/O
           aws/          Lambda handlers, the DynamoDB store and the site server
           simulate.ts   plays a whole game with bots against any server
 web/      The app. src/link.ts keeps the connection, src/net.ts the seat. Addresses are in src/route.ts: / is home, #host the projector,
-          #new asks how to host, #play hosts from a player's seat, #join asks for a code, #KTMW is a phone joining room KTMW
+          #new asks how to host, #play hosts from a player's seat, #join asks for a code, #practice tries the tasks, #KTMW is a phone joining room KTMW
 design/   the original mock screens and the screenshot scripts
 infra/    app.ts (the CDK stack) and run.ts (deploy and destroy)
 ```
@@ -102,7 +121,7 @@ infra/    app.ts (the CDK stack) and run.ts (deploy and destroy)
 | `npm run aws:preview` | Writes the CloudFormation template to `cdk.out/` without touching AWS |
 | `npm run aws:deploy` | Builds and deploys everything |
 | `npm run aws:destroy` | Deletes everything the deploy made |
-| `npm run simulate -- wss://HOST/ws 40` | A full game with 40 bots, about 12 minutes, with a report |
+| `npm run simulate -- wss://HOST/ws 40` | A full game with 40 bots, about 28 minutes, with a report |
 
 Node runs the server's TypeScript directly, so imports need the `.ts` ending and types that vanish (no enums).
 
@@ -123,7 +142,7 @@ Prefer platform features over new dependencies.
 
 Most of any wait is distance: a round trip to Mumbai is about 170 ms from the owner's connection, and the server adds about 25 ms to a pass. So save round trips and bytes before server time.
 
-- **Downloads:** a phone needs about 62 KB. The projector (`Host.tsx`) and the lobby with its QR code are separate files, loaded only by whoever hosts. Check the sizes `npm run build` prints before adding a dependency.
+- **Downloads:** a phone needs about 70 KB, tasks included. The projector (`Host.tsx`) and the lobby with its QR code are separate files, loaded only by whoever hosts. Check the sizes `npm run build` prints before adding a dependency.
 - **Compression:** the deploy makes a `.br` next to every script, style and page. The site Lambda only passes them on.
 - **Caching:** everything except the page is cached for a year. Files in `web/public` have no hash in their name, so a changed font needs a new name.
 - **Fonts:** `web/public/fonts` holds Archivo cut down to weights 700 to 900 and widths 62% to 88%, with rare letters in a second file. The complete font is in `design/fonts`. Any other weight or width needs a new cut.
@@ -265,7 +284,7 @@ Short, dry and specific, in sentence case. Say what to do: "Pick your victim", n
 - Touch targets at least 44 px, apart from the visual joke in the Terms task
 - Text inputs at least 16 px, so iOS does not zoom
 - Use `dvh` and safe-area insets, and stop pull-to-refresh and accidental text selection during play
-- Never rely on colour alone, except where the Stroop task is testing colour
+- Never rely on colour alone, not even in the tasks: every ink has its own pattern and its name
 - Choosing among 39 names must be quick on a small phone
 
 ## Working in this repo

@@ -2,7 +2,7 @@
 
 import type { Cause } from './certificates.ts';
 
-export type TaskKind = 'runaway' | 'stroop' | 'terms';
+export type TaskKind = 'runaway' | 'stroop' | 'terms' | 'balloon' | 'popups' | 'wires' | 'feed' | 'fly';
 export type Phase = 'lobby' | 'live' | 'exploded' | 'over';
 
 // What goes on a death certificate. Only sent once the player is out, so it says

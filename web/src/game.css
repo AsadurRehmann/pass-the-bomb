@@ -175,36 +175,97 @@ body:has(.explosion, .holding) { background: var(--red); }
 
 /* Phone: holding the bomb */
 .holding { --boot: var(--mustard); background: var(--red); display: grid; grid-template: auto 1fr 44% / minmax(0, 1fr); }
-.holding.stroop, .holding.terms { grid-template-rows: auto 1fr 53%; }
+.holding.stroop, .holding.terms, .holding.popups, .holding.wires, .holding.fly { grid-template-rows: auto 1fr 53%; }
+.holding.balloon, .holding.feed { grid-template-rows: auto 1fr; } .holding.balloon .watcher, .holding.feed .watcher { display: none; }
 .holding h1 { padding: 20px 18px 0; font-size: min(21.6vw, 13vh); }
 .holding.stuck h1 { font-size: min(19.4vw, 13vh); } .stuck .task { justify-content: center; } .holding.stuck .task > p { font-size: min(15vw, 9vh); white-space: normal; line-height: .95; } .stuck .task small { font-size: 21px; margin-top: 14px; }
 .head p { padding: 10px 20px 4px; color: var(--cream); font-size: 19px; line-height: 1.1; }
+.watcher { position: relative; min-height: 0; } .watcher .holder { position: absolute; inset: 0; }
 .holder { position: relative; animation: drop .4s cubic-bezier(.5, 0, .7, 1) backwards; transform-origin: 50% 100%; }
 @keyframes drop { 0% { transform: translateY(-140%); } 60% { transform: scale(1.14, .82); } 82% { transform: scale(.97, 1.04); } }
 .holder .bomb { position: absolute; left: 50%; bottom: -9px; height: calc(100% + 4px); margin-left: calc(-50% * 540 / 550); transform: translateX(0); }
 .holding .holder .bomb { left: 0; right: 0; margin: 0 auto; max-width: 100%; }
 .task { --boot: var(--red); position: relative; min-height: 0; background: var(--cream); border-top: 7px solid var(--ink); display: flex; flex-direction: column; gap: 10px; padding: 12px 18px calc(16px + env(safe-area-inset-bottom)); }
-.task > p { font-size: min(40px, 10vw); }
+.task p.shout { font-size: min(40px, 9.4vw); }
 .task small { display: block; margin-top: 5px; font-size: 17px; font-weight: 700; font-stretch: 88%; text-transform: none; letter-spacing: 0; word-spacing: 0; line-height: 1.2; white-space: normal; }
 
 .yard { position: relative; flex: 1; min-height: 0; margin: -12px -18px 0; touch-action: none; }
 .yard line { stroke: var(--ink); stroke-width: 5; stroke-dasharray: 12 9; }
-.run { position: absolute; left: 0; top: 0; width: 186px; background: none; border: 0; padding: 8px; transition: transform .42s cubic-bezier(.3, .1, .3, 1); cursor: pointer; touch-action: none; }
+.run { position: absolute; left: 0; top: 0; width: 180px; background: none; border: 0; padding: 8px; transition: transform .4s cubic-bezier(.3, .1, .3, 1); cursor: pointer; touch-action: none; }
 .run svg { pointer-events: none; }
-.run.tired { transition-duration: .9s; }
+.run .body { animation: scamper .22s ease-in-out infinite alternate; transform-origin: 50% 90%; } .run.tired .body { animation: pant .5s ease-in-out infinite alternate; }
+@keyframes scamper { from { transform: rotate(-3deg); } to { transform: translateY(-5px) rotate(3deg); } }
+@keyframes pant { to { transform: scale(1.05, .92); } }
+.taunt { position: absolute; left: 62%; top: -20px; padding: 4px 9px; background: #fffaf0; border: 4px solid var(--ink); font-size: 19px; font-weight: 800; line-height: 1.1; white-space: nowrap; animation: pop-in .16s cubic-bezier(.3, 0, .3, 1.6) backwards; } .taunt.left { left: auto; right: 62%; }
+@keyframes pop-in { from { transform: scale(0); } }
+.runaway.won .run .body { animation: squash .3s cubic-bezier(.2, 0, .3, 1) forwards; } @keyframes squash { to { transform: scale(1.18, .3); } }
+.runaway.lost .run .body { animation: gloat .25s linear infinite; } @keyframes gloat { 25% { transform: rotate(-16deg) translateY(-12px); } 75% { transform: rotate(16deg) translateY(-12px); } }
 
-.word { flex: 1; min-height: 0; display: grid; place-items: center; font-size: min(27vw, 13vh); }
-.answers { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; padding-right: 5px; }
-.answers button { min-height: 52px; background: #fffaf0; border: 5px solid var(--ink); border-radius: 0; box-shadow: 5px 5px 0 var(--ink); font-size: 24px; font-weight: 800; }
+.word { flex: 1; min-height: 0; display: grid; place-items: center; animation: pop-in .18s cubic-bezier(.3, 0, .3, 1.4) backwards; } .word > div { width: 88%; height: 100%; min-height: 0; } .word svg { width: 100%; height: 100%; }
+.word.lost { animation: topple .5s cubic-bezier(.5, 0, .9, .6) forwards; transform-origin: 90% 90%; } @keyframes topple { 60% { transform: rotate(84deg); } 78% { transform: rotate(72deg); } to { transform: rotate(82deg); } }
+.word.won { animation: hooray .44s ease-out; } @keyframes hooray { 40% { transform: translateY(-16%) rotate(-5deg) scale(1.08); } }
+.answers { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding-right: 5px; }
+.answers button { min-height: 68px; display: flex; align-items: center; justify-content: center; gap: 10px; background: #fffaf0; border: 5px solid var(--ink); border-radius: 0; box-shadow: 5px 5px 0 var(--ink); font-size: 25px; font-weight: 800; transition: translate .22s cubic-bezier(.4, 0, .2, 1); } .answers svg { width: 30px; }
 .answers button:active { transform: translate(5px, 5px); box-shadow: none; }
+.answers.swapped button:first-child { translate: calc(100% + 14px) 0; } .answers.swapped button:last-child { translate: calc(-100% - 14px) 0; }
 
-.scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; background: #fffaf0; border: 5px solid var(--ink); padding: 12px 14px; font-size: 19px; line-height: 1.3; }
-.scroll p { margin-bottom: 16px; text-wrap: wrap; }
-.decoy { background: var(--mustard); border: 4px solid var(--ink); box-shadow: 4px 4px 0 var(--ink); border-radius: 0; font-size: 22px; font-weight: 800; padding: 9px 16px; margin: 2px 0 20px; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; background: #fffaf0; border: 5px solid var(--ink); padding: 12px 14px; font-size: 19px; line-height: 1.25; }
+.scroll p { margin-bottom: 14px; text-wrap: wrap; }
+.scroll.lost { animation: drop-page .6s cubic-bezier(.5, 0, 1, .6) forwards; transform-origin: 0 0; } @keyframes drop-page { 30% { transform: rotate(9deg); } 45% { transform: rotate(6deg); } to { transform: rotate(24deg) translateY(60%); } }
+.decoy { background: var(--mustard); border: 4px solid var(--ink); box-shadow: 4px 4px 0 var(--ink); border-radius: 0; font-size: 22px; font-weight: 800; padding: 9px 14px; margin: 2px 0 18px; }
 /* Looks tiny, but the invisible edge makes the touch area 44px and more. */
 .agree { margin: 2px 0 18px 30px; } .agree.right { text-align: right; margin-right: 30px; }
 .agree button { position: relative; font-size: 10px; line-height: 1; padding: 2px 4px; background: var(--cream); border: 1px solid var(--ink); border-radius: 0; }
 .agree button::after { content: ''; position: absolute; inset: -16px -14px; }
+
+/* What every task shares: the stamp, the bomb's remark, and no stray taps. */
+.task { overflow: hidden; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; } .task.fresh, .task.won, .task.lost { pointer-events: none; }
+.verdict { position: absolute; left: 50%; top: 56%; z-index: 5; padding: .14em .24em .06em; background: var(--cream); color: var(--red); border: .08em solid var(--red); box-shadow: 0 0 0 .05em var(--cream), 0 0 0 .11em var(--red), .12em .14em 0 .08em var(--ink); translate: -50% -50%; rotate: -9deg; animation: verdict .16s cubic-bezier(.6, 0, 1, .6) .06s backwards; } .task p.verdict { font-size: min(74px, 18vw); }
+.verdict.won { color: var(--ink); background: var(--mustard); border-color: var(--ink); box-shadow: .1em .1em 0 var(--ink); rotate: 6deg; }
+@keyframes verdict { from { opacity: 0; transform: scale(3.4); } 40% { opacity: 1; } }
+.says { position: absolute; right: 7%; top: 12%; z-index: 3; padding: 6px 12px 3px; font-size: 27px; background: #fffaf0; border: 5px solid var(--ink); animation: pop-in .16s cubic-bezier(.3, 0, .3, 1.6) backwards; }
+.watcher.lost .holder { animation: laugh .22s ease-in-out infinite alternate; } @keyframes laugh { from { transform: rotate(-5deg); } to { transform: translateY(-7%) rotate(5deg); } }
+.watcher.won .holder { animation: sulk .4s ease-out forwards; transform-origin: 50% 100%; } @keyframes sulk { 30% { transform: scale(.94, 1.08); } to { transform: scale(1.1, .82); } }
+
+.balloon.task { padding-bottom: calc(18px + env(safe-area-inset-bottom)); } svg.balloon { flex: 1; min-height: 0; width: 100%; overflow: visible; touch-action: none; }
+.pump { font-size: min(44px, 11vw); min-height: 74px; touch-action: none; } .pump.ready, .pump.scared { background: var(--red); color: var(--cream); }
+.balloon.won .flight { animation: fly-off .48s cubic-bezier(.5, 0, .9, .6) forwards; transform-origin: 50% 60%; } @keyframes fly-off { 25% { transform: rotate(-14deg) translate(-10%, 4%); } to { transform: rotate(200deg) translate(-40%, 150%) scale(.4); } }
+.pop { animation: burst-out .3s cubic-bezier(.1, .8, .3, 1) backwards; transform-origin: 50% 50%; } @keyframes burst-out { from { transform: scale(.2) rotate(-20deg); } }
+
+.popups.task { padding: 0; } .bait { flex: 1; display: flex; flex-direction: column; gap: 8px; min-height: 0; padding: 12px 18px calc(12px + env(safe-area-inset-bottom)); touch-action: none; }
+.offers { flex: 1; min-height: 0; display: grid; grid-template-rows: repeat(3, 1fr); gap: 8px; }
+.offer { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: calc(100% - 40px); margin-left: var(--x); padding: 4px 8px 4px 12px; background: #fffaf0; border: 5px solid var(--ink); box-shadow: 5px 5px 0 var(--ink); rotate: var(--tilt); font-size: 18px; line-height: 1.1; animation: pop-in .2s cubic-bezier(.3, 0, .3, 1.5) backwards; }
+.offer button { flex: none; min-height: 44px; padding: 0 12px; background: var(--red); color: var(--cream); border: 4px solid var(--ink); border-radius: 0; font-size: 20px; font-weight: 900; font-stretch: 70%; animation: beg .35s ease-in-out infinite alternate; } @keyframes beg { to { transform: scale(1.12) rotate(-3deg); } }
+.offer.ignored { background: var(--mustard); text-decoration: line-through; text-decoration-thickness: 4px; animation: give-up .3s ease-out forwards; } .offer.ignored button { animation: none; background: var(--cream); color: var(--ink); } @keyframes give-up { to { transform: scale(.93) rotate(2deg); } }
+.popups.lost .offer { animation: gloat .25s linear infinite; }
+
+.chip { display: inline-block; width: .8em; margin: 0 .16em 0 .06em; vertical-align: -.06em; }
+.strands { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, 1fr); margin: 0 -8px; overflow: hidden; }
+.strands button { position: relative; min-height: 0; padding: 0; background: none; border: 0; touch-action: none; } .strands button > div { position: absolute; inset: 0; animation: hum .3s ease-in-out infinite alternate; } .strands svg { width: 100%; height: 100%; overflow: visible; }
+.strands button:nth-child(2) > div { animation-delay: -.2s; } @keyframes hum { from { transform: translateX(-2px); } to { transform: translateX(2px); } }
+.strands span { position: absolute; left: 50%; bottom: 14px; translate: -50%; padding: 3px 8px; background: #fffaf0; border: 4px solid var(--ink); font-size: 20px; font-weight: 800; }
+.snip { animation: burst-out .25s cubic-bezier(.1, .8, .3, 1) backwards; transform-box: fill-box; }
+.wires.lost .strands button > div { animation: zapped .09s linear infinite alternate; } @keyframes zapped { from { transform: translateX(-9px) skewX(9deg); } to { transform: translateX(9px) skewX(-9deg); } }
+
+.diner { position: relative; flex: 1; min-height: 0; } .mouth { position: absolute; left: 4%; top: 0; bottom: 0; width: 62%; } .mouth > div, .mouth svg { width: 100%; height: 100%; }
+.diner.wait .mouth { animation: pant .45s ease-in-out infinite alternate; transform-origin: 50% 100%; } .diner.chew .mouth { animation: chew .14s ease-in-out infinite alternate; transform-origin: 50% 100%; } @keyframes chew { to { transform: scale(1.06, .92); } }
+.diner.spit .mouth { animation: retch .5s cubic-bezier(.3, 0, .2, 1); } @keyframes retch { 30% { transform: translateX(-9%) rotate(-12deg); } 50% { transform: translateX(7%) rotate(10deg) scale(1.08); } }
+.thought { position: absolute; right: 3%; top: 4%; width: 31%; aspect-ratio: 1; padding: 5%; background: #fffaf0; border: 5px solid var(--ink); border-radius: 50%; animation: pop-in .2s cubic-bezier(.3, 0, .3, 1.5) backwards; } .thought::after { content: ''; position: absolute; left: -9%; bottom: -8%; width: 20%; aspect-ratio: 1; background: #fffaf0; border: 4px solid var(--ink); border-radius: 50%; }
+.foods { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; } .foods button { position: relative; z-index: 2; background: #fffaf0; border: 5px solid var(--ink); border-radius: 0; padding: 4px; touch-action: none; cursor: grab; transition: translate .2s; } .foods svg { width: min(82px, 12vh); margin: 0 auto; pointer-events: none; }
+.foods .held { z-index: 4; background: none; border-color: transparent; transition: none; scale: 1.15; cursor: grabbing; } .foods .eaten { visibility: hidden; }
+.foods .spat { animation: spat .6s cubic-bezier(.2, .6, .6, 1) forwards; } @keyframes spat { 40% { transform: translateY(-60px) rotate(220deg) scale(1.5); } to { transform: translateY(420px) rotate(560deg); } }
+
+.desk-top { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; margin: 0 -18px; touch-action: none; } .pass { width: min(300px, 80%); height: min(74%, 170px); font-size: min(96px, 26vw); }
+.bug-room { position: absolute; left: 50%; top: 50%; width: min(300px, 80%); height: min(74%, 170px); translate: -50% -50%; pointer-events: none; }
+.bug { position: absolute; width: 78px; translate: -50% -50%; transition: left .16s, top .16s; } .bug > div { animation: jitter .12s linear infinite alternate; } @keyframes jitter { from { transform: rotate(-7deg); } to { transform: rotate(7deg) translateY(-3px); } }
+.bug.dizzy > div { animation: reel .5s linear infinite; } @keyframes reel { to { transform: rotate(360deg); } } .bug.flat { width: 96px; } .bug.flat > div { animation: burst-out .2s backwards; }
+.slap { position: absolute; width: 84px; translate: -50% -24%; pointer-events: none; transform-origin: 50% 100%; animation: slap .28s cubic-bezier(.3, 0, .2, 1) forwards; } @keyframes slap { from { transform: rotate(70deg); opacity: 1; } 35% { transform: rotate(0) scale(1.08, .92); } 75% { opacity: 1; } to { opacity: 0; transform: rotate(16deg); } }
+.fly.lost .bug > div { animation: gloat .25s linear infinite; } .fly.won .pass { animation: squash-a-bit .3s ease-out; } @keyframes squash-a-bit { 40% { transform: scale(1.06, .7); } }
+
+.quiet { justify-self: center; min-height: 44px; padding: 4px 12px; background: none; border: 0; color: var(--ink); font-size: 18px; font-weight: 700; text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 4px; cursor: pointer; }
+.practice header, .practice .head { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px 12px 18px; } .practice .head h1, .choose.practice h1 { padding: 0; font-size: min(15vw, 9vh); } .practice header .press, .practice .head .press { font-size: 24px; min-height: 44px; }
+.practice .victims { grid-template-columns: 1fr 1fr; } .practice.result .victims { grid-template-columns: 1fr; } .practice .victims button { font-size: min(27px, 6.6vw); white-space: normal; line-height: 1.05; } .practice.result .victims button { font-size: 38px; } .practice .victims small { display: block; margin-top: 6px; font-size: 16px; font-weight: 700; font-stretch: 88%; }
+.practice .victims button:nth-child(4n + 1), .practice .victims button:nth-child(4n) { background: var(--mustard); } .practice .victims button:nth-child(4n + 2), .practice .victims button:nth-child(4n + 3) { background: var(--cream); } .practice.result > p { padding: 0 18px 16px; color: var(--cream); font-size: 21px; }
 
 /* Phone: pick a victim. All 39 names fit without scrolling. */
 .choose { background: var(--red); --boot: var(--mustard); display: flex; flex-direction: column; }
@@ -225,12 +286,13 @@ body:has(.weak) .choose header { padding-top: 24px; } /* the tag must not cover 
 
 @media (min-aspect-ratio: 1/1) {
   .clock-in h1 { padding: 6vh 0 0 4vw; font-size: 22vh; }
-  .holding, .holding.stroop, .holding.terms { grid-template: auto 1fr / 48% 52%; }
+  main.holding.holding { grid-template: auto 1fr / 48% 52%; }
+  .holding.balloon .watcher, .holding.feed .watcher { display: block; }
   .holding h1 { padding: 6vh 0 0 4vw; font-size: min(10.2vw, 21vh); } .head p { padding: 2.4vh 0 0 4vw; font-size: max(17px, 3.4vh); }
   .holding.stuck h1 { font-size: min(9.6vw, 21vh); } .stuck .task small { font-size: 3.4vh; }
   .holding .task { grid-area: 1 / 2 / 3 / 3; border-top: 0; border-left: 1.4vh solid var(--ink); padding: 5vh 3vw; }
   .holding .yard { margin: -5vh -3vw 0; }
-  .task > p { font-size: 10vh; } .task small { font-size: 3vh; }
+  .task p.shout { font-size: min(10vh, 4.6vw); } .task p.verdict { font-size: 15vh; } .popups.holding .task { padding: 0; } .bait { padding: 5vh 3vw; } .task small { font-size: 3vh; }
 }
 /* Sideways phones: text and buttons cannot shrink with the screen any further. */
 @media (min-aspect-ratio: 1/1) and (max-height: 500px) {
@@ -293,4 +355,16 @@ body:has(.weak) .choose header { padding-top: 24px; } /* the tag must not cover 
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Playing on a laptop: the same tasks, drawn for a bigger hand. */
+@media (min-aspect-ratio: 1/1) and (min-width: 1000px) and (min-height: 600px) {
+  .run { width: 300px; } .taunt { font-size: 30px; }
+  .answers button { min-height: 110px; font-size: 42px; } .answers svg { width: 50px; }
+  .scroll { font-size: 34px; } .decoy { font-size: 38px; } .agree button { font-size: 18px; }
+  .pump { min-height: 120px; font-size: 64px; } .strands span { font-size: 34px; }
+  .offers { grid-template-rows: repeat(3, minmax(0, 190px)); align-content: center; gap: 22px; } .offer { font-size: 36px; padding: 0 28px; } .offer button { font-size: 40px; min-height: 84px; padding: 0 26px; }
+  .pass, .bug-room { width: 560px; height: 300px; } .pass { font-size: 180px; } .bug { width: 130px; } .bug.flat { width: 160px; } .slap { width: 150px; }
+  .foods svg { width: 130px; } .quiet { font-size: 26px; }
+  .practice .victims button { font-size: 46px; } .practice .victims small { font-size: 24px; } .practice header .press, .practice .head .press { font-size: 40px; } .practice .head { padding-right: 34px; } .says { font-size: 48px; }
 }

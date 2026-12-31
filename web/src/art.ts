@@ -135,14 +135,98 @@ export function bomb(p: Mood, pose: Pose) {
 }
 
 // The Pass button from the runaway task. It has legs because it is leaving.
-export function runawayButton() {
-  return `<svg viewBox="-150 -80 300 190" aria-hidden="true" overflow="visible">
-    ${hose('M-62 40Q-58 96 -112 84')}${hose('M46 40Q76 58 70 84')}
-    <g transform="translate(-136 82) scale(.62)">${boot(0, 0, 80)}</g><g transform="translate(74 98) scale(.62)">${boot(0, 0, -16)}</g>
-    <g transform="rotate(-7)">
+export function runawayButton(tired = false) {
+  const eye = (x: number) => `<ellipse cx="${x}" cy="-66" rx="19" ry="22" fill="${CREAM}" stroke="${INK}" stroke-width="7"/>${tired
+    ? `<path d="M${x - 18} -72h36v-18h-36z" fill="${MUSTARD}" stroke="${INK}" stroke-width="6"/><circle cx="${x}" cy="-60" r="6" fill="${INK}"/>`
+    : `<circle cx="${x + 7}" cy="-66" r="8" fill="${INK}"/>`}`;
+  const sweat = (x: number, y: number) => `<path transform="translate(${x} ${y})" d="M0 -20Q15 4 0 12Q-15 4 0 -20z" fill="${CREAM}" stroke="${INK}" stroke-width="6"/>`;
+  return `<svg viewBox="-150 -100 300 210" aria-hidden="true" overflow="visible">
+    ${tired ? hose('M-62 40Q-72 70 -66 84') + hose('M46 40Q54 70 50 84') : hose('M-62 40Q-58 96 -112 84') + hose('M46 40Q76 58 70 84')}
+    ${tired ? `<g transform="translate(-66 92) scale(.62)">${boot(0, 0, 0, -1)}</g><g transform="translate(52 92) scale(.62)">${boot(0, 0)}</g>` : `<g transform="translate(-136 82) scale(.62)">${boot(0, 0, 80)}</g><g transform="translate(74 98) scale(.62)">${boot(0, 0, -16)}</g>`}
+    <g transform="rotate(${tired ? 3 : -7})">${eye(-28)}${eye(16)}
       <path d="M-112 -48h236v98h-236z" fill="${INK}"/>
       <path d="M-124 -60h236v98h-236z" fill="${MUSTARD}" stroke="${INK}" stroke-width="8" stroke-linejoin="round"/>
       <text x="-6" y="19" text-anchor="middle" class="svg-shout" font-size="88" fill="${INK}">PASS</text>
-    </g>
+    </g>${tired ? sweat(-132, -60) + sweat(134, -66) : ''}
   </svg>`;
 }
+
+// ---- The tasks ----
+
+// Every ink has its own pattern too, so nobody has to tell colours apart.
+export type Ink = 'Red' | 'Yellow' | 'Black' | 'White';
+const GROUND: Record<Ink, string> = { Red: RED, Yellow: MUSTARD, Black: INK, White: '#fffaf0' };
+const inkPattern = (id: string, ink: Ink, size = 1) => `<pattern id="${id}" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(${ink === 'Red' ? 45 : 0}) scale(${size})">
+  <path d="M0 0h14v14H0z" fill="${GROUND[ink]}"/>${ink === 'Red' ? `<path d="M0 0h4.5v14H0z" fill="${CREAM}"/>` : ink === 'Yellow' ? `<circle cx="7" cy="7" r="3.4" fill="${INK}"/>` : ''}</pattern>`;
+
+export function swatch(ink: Ink) {
+  const id = `i${drawn++}`;
+  return `<svg viewBox="0 0 40 40" aria-hidden="true"><defs>${inkPattern(id, ink)}</defs><path d="M3 3h34v34H3z" fill="url(#${id})" stroke="${INK}" stroke-width="6"/></svg>`;
+}
+
+export function inkWord(word: string, ink: Ink) {
+  const id = `i${drawn++}`, w = word.length * 47 + 24;
+  // Black ink needs a pale outline and no shadow, or the letters run into one blob.
+  const edge = ink === 'Black' ? CREAM : INK;
+  const text = (dx: number, dy: number, fill: string) => `<text x="${w / 2 + dx}" y="${88 + dy}" text-anchor="middle" class="svg-shout" font-size="104" fill="${fill}" stroke="${edge}" stroke-width="9" stroke-linejoin="round" paint-order="stroke">${word}</text>`;
+  return `<svg viewBox="0 0 ${w} 104" role="img" aria-label="${word}, printed in ${ink.toLowerCase()} ink" overflow="visible"><defs>${inkPattern(id, ink, 1.15)}</defs>${ink === 'Black' ? '' : text(6, 6, INK)}${text(0, 0, `url(#${id})`)}</svg>`;
+}
+
+// One wire. Cut, its two ends spring apart.
+export function wire(ink: Ink, wobble: number, cut: boolean) {
+  const id = `i${drawn++}`;
+  const line = (d: string) => `<path d="${d}" stroke="${INK}" stroke-width="30"/><path d="${d}" stroke="url(#${id})" stroke-width="19"/>`;
+  const whole = `M50 -6C${50 - wobble} 50 ${50 + wobble} 110 50 176`;
+  const spark = `<polygon transform="translate(50 86)" class="snip" points="${burst(8, 34, 13, 4, 0.4)}" fill="${MUSTARD}" stroke="${INK}" stroke-width="6" stroke-linejoin="round"/>`;
+  return `<svg viewBox="0 0 100 170" preserveAspectRatio="none" aria-hidden="true"><defs>${inkPattern(id, ink)}</defs><g fill="none" stroke-linecap="butt">
+    ${cut ? line(`M50 -6C${50 - wobble} 20 40 40 18 62`) + line(`M50 176C${50 + wobble} 150 60 130 84 112`) : line(whole)}</g>${cut ? spark : ''}</svg>`;
+}
+
+const BALLOON = 'M150 262C70 214 38 160 38 112A112 104 0 0 1 262 112C262 160 230 214 150 262z';
+export const balloonOutline = `<path d="${BALLOON}" fill="none" stroke="${INK}" stroke-width="7" stroke-dasharray="17 12" stroke-linecap="round"/>`;
+export const balloon = (face: 'calm' | 'ready' | 'scared') => `
+  <path d="M132 284l18 -26 18 26z" fill="${RED}" stroke="${INK}" stroke-width="8" stroke-linejoin="round"/>
+  <path d="${BALLOON}" fill="${RED}" stroke="${INK}" stroke-width="9"/>
+  <path d="M74 96Q84 48 126 38" fill="none" stroke="${CREAM}" stroke-width="13" stroke-linecap="round"/>
+  ${face === 'ready' ? `<path d="M104 128q14 -18 28 0M168 128q14 -18 28 0" fill="none" stroke="${INK}" stroke-width="9" stroke-linecap="round"/><path d="M112 156q38 46 76 0z" fill="${CREAM}" stroke="${INK}" stroke-width="7" stroke-linejoin="round"/>`
+    : `<ellipse cx="118" cy="124" rx="19" ry="${face === 'scared' ? 27 : 20}" fill="${CREAM}" stroke="${INK}" stroke-width="6"/><ellipse cx="182" cy="124" rx="19" ry="${face === 'scared' ? 27 : 20}" fill="${CREAM}" stroke="${INK}" stroke-width="6"/><circle cx="118" cy="126" r="${face === 'scared' ? 5 : 9}" fill="${INK}"/><circle cx="182" cy="126" r="${face === 'scared' ? 5 : 9}" fill="${INK}"/>
+       ${face === 'scared' ? `<ellipse cx="150" cy="180" rx="17" ry="21" fill="${INK}"/>` : `<circle cx="150" cy="172" r="10" fill="${INK}"/>`}`}`;
+export const popped = `<g class="pop"><polygon transform="translate(150 150)" points="${burst(12, 150, 74, 9, 0.4)}" fill="${MUSTARD}" stroke="${INK}" stroke-width="9" stroke-linejoin="round"/><path d="M104 130l30 -22 8 34zM182 108l26 34 -34 4zM120 190l34 -6 -6 32z" fill="${RED}" stroke="${INK}" stroke-width="7" stroke-linejoin="round"/></g>`;
+
+export type Food = 'donut' | 'banana' | 'cheese' | 'fish' | 'chilli';
+const FOODS: Record<Food, string> = {
+  donut: `<circle cx="50" cy="50" r="37" fill="${MUSTARD}"/><path d="M50 17c20 0 32 14 32 31 -8 9 -13 -2 -19 5s-9 -4 -14 2 -12 -4 -16 2 -10 -5 -15 -8C18 31 32 17 50 17z" fill="${RED}"/><circle cx="50" cy="49" r="11" fill="${CREAM}"/>`,
+  banana: `<path d="M22 14C16 60 44 88 86 80L88 70C60 68 42 50 34 14z" fill="${MUSTARD}"/><path d="M22 14l12 0M80 81l8 -11" /><path d="M30 34C36 58 52 72 72 76" fill="none" stroke-width="4"/>`,
+  cheese: `<path d="M10 58L62 18Q88 26 90 58z" fill="${CREAM}"/><path d="M10 58h80v26H10z" fill="${MUSTARD}"/><circle cx="32" cy="71" r="6" fill="${INK}"/><circle cx="62" cy="68" r="8" fill="${INK}"/>`,
+  fish: `<path d="M66 50L92 28v44z" fill="${CREAM}"/><path d="M8 50Q36 14 72 50Q36 86 8 50z" fill="${CREAM}"/><circle cx="26" cy="46" r="4" fill="${INK}"/><path d="M42 36q9 14 0 28M54 40q7 10 0 20" fill="none"/>`,
+  chilli: `<path d="M34 28C62 22 88 46 84 90C64 82 28 66 34 28z" fill="${RED}"/><path d="M40 28Q34 14 20 14" fill="none" stroke-width="10"/><path d="M52 40Q66 48 70 62" fill="none" stroke="${CREAM}" stroke-width="6"/>`,
+};
+export const food = (kind: Food) => `<svg viewBox="0 0 100 100" aria-hidden="true"><g stroke="${INK}" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">${FOODS[kind]}</g></svg>`;
+
+// The bomb with its mouth open, for feeding.
+export function hungry(state: 'wait' | 'open' | 'chew' | 'spit') {
+  const mouth = {
+    wait: `<path d="M-52 38Q0 20 52 38Q50 88 0 90Q-50 88 -52 38z" fill="${RED}" stroke="${CREAM}" stroke-width="8" stroke-linejoin="round"/>`,
+    open: `<path d="M-74 22Q0 -4 74 22Q78 112 0 114Q-78 112 -74 22z" fill="${RED}" stroke="${CREAM}" stroke-width="8" stroke-linejoin="round"/><path d="M-60 26Q0 6 60 26L56 40Q0 22 -56 40z" fill="${CREAM}"/>`,
+    chew: `<path d="M-46 60q12 -14 23 0t23 0t23 0t23 0" fill="none" stroke="${CREAM}" stroke-width="10" stroke-linecap="round"/><circle cx="-76" cy="46" r="17" fill="${RED}"/><circle cx="76" cy="46" r="17" fill="${RED}"/>`,
+    spit: `<path d="M-50 42Q0 30 50 42L40 66H-40z" fill="${INK}" stroke="${CREAM}" stroke-width="8" stroke-linejoin="round"/><path d="M-22 58h44v34q-22 22 -44 0z" fill="${RED}" stroke="${CREAM}" stroke-width="7" stroke-linejoin="round"/>`,
+  }[state];
+  const shut = state === 'chew' || state === 'spit';
+  const eye = (s: number) => shut ? `<path d="M${s * 46 - 24} ${state === 'chew' ? -28 : -40}${state === 'chew' ? 'q24 -26 48 0' : `l48 ${s * -0} m-48 ${s > 0 ? 12 : -8}l48 ${s > 0 ? -20 : 20}`}" fill="none" stroke="${CREAM}" stroke-width="11" stroke-linecap="round"/>`
+    : `<ellipse cx="${s * 46}" cy="-34" rx="33" ry="37" fill="${CREAM}"/><circle cx="${s * 46}" cy="-22" r="14" fill="${INK}"/>`;
+  return `<svg viewBox="-150 -170 300 310" aria-hidden="true" overflow="visible">
+    <path d="M38 -150C44 -180 70 -176 84 -164" fill="none" stroke="${INK}" stroke-width="13" stroke-linecap="round"/>
+    <circle r="136" fill="${CREAM}"/><circle r="129" fill="${INK}"/><path d="M-112 -10A112 112 0 0 1 -100 -50" fill="none" stroke="${CREAM}" stroke-width="12" stroke-linecap="round"/>
+    <g transform="rotate(20)"><path d="M-38 -152h76v32q-38 14 -76 0z" fill="${MUSTARD}" stroke="${INK}" stroke-width="8" stroke-linejoin="round"/></g>
+    ${eye(-1)}${eye(1)}${mouth}</svg>`;
+}
+
+export function fly(state: 'sit' | 'dizzy' | 'flat') {
+  if (state === 'flat') return `<svg viewBox="-60 -60 120 120" aria-hidden="true"><polygon points="${burst(9, 52, 25, 6, 0.5)}" fill="${RED}" stroke="${INK}" stroke-width="6" stroke-linejoin="round"/><path d="M-16 -8l12 12M-4 -8l-12 12M8 -8l12 12M20 -8l-12 12" stroke="${CREAM}" stroke-width="6" stroke-linecap="round"/></svg>`;
+  const eye = (x: number) => state === 'dizzy' ? `<circle cx="${x}" cy="-14" r="13" fill="${CREAM}" stroke="${INK}" stroke-width="5"/><path d="M${x - 5} -19l10 10M${x + 5} -19l-10 10" stroke="${INK}" stroke-width="4" stroke-linecap="round"/>` : `<circle cx="${x}" cy="-14" r="13" fill="${RED}" stroke="${INK}" stroke-width="5"/><circle cx="${x + 2}" cy="-13" r="4" fill="${INK}"/>`;
+  return `<svg viewBox="-60 -60 120 120" aria-hidden="true" overflow="visible">
+    <path d="M-16 24l-16 20M0 28v22M16 24l16 20" stroke="${INK}" stroke-width="7" stroke-linecap="round"/>
+    <g class="wings"><ellipse cx="-34" cy="-2" rx="25" ry="14" transform="rotate(24 -34 -2)" fill="${CREAM}" stroke="${INK}" stroke-width="6"/><ellipse cx="34" cy="-2" rx="25" ry="14" transform="rotate(-24 34 -2)" fill="${CREAM}" stroke="${INK}" stroke-width="6"/></g>
+    <ellipse cy="10" rx="22" ry="25" fill="${INK}"/><path d="M-15 14h30" stroke="${MUSTARD}" stroke-width="6"/>${eye(-12)}${eye(13)}</svg>`;
+}
+export const swatter = `<svg viewBox="0 0 120 200" aria-hidden="true"><path d="M60 96v96" stroke="${INK}" stroke-width="17" stroke-linecap="round"/><path d="M60 98v92" stroke="${CREAM}" stroke-width="6" stroke-linecap="round"/><path d="M14 8h92v86H14z" fill="${MUSTARD}" stroke="${INK}" stroke-width="9" stroke-linejoin="round"/><path d="M37 12v78M60 12v78M83 12v78M18 36h84M18 64h84" stroke="${INK}" stroke-width="5"/></svg>`;

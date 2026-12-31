@@ -1,8 +1,8 @@
 import { Fragment, useState } from 'react';
-import { dice, shuffle, type TaskProps } from './index.ts';
+import { dice, shuffle, type TaskProps } from './tools.ts';
 
 const CLAUSES = [
-  'The Holder accepts that the bomb is shy and must not be stared at.',
+  'The bomb is shy and must not be stared at.',
   'Any fingers lost remain the property of the Factory.',
   'The Holder may not name the bomb. Its name is Gerald.',
   'Screaming is permitted between 9 and 5 on weekdays.',
@@ -15,28 +15,30 @@ const CLAUSES = [
   'Hiding under a desk counts as overtime but is not paid.',
   'By breathing, the Holder accepts clauses 14 to 900.',
   'Lawyers may not be thrown at the bomb, or the other way round.',
-  'All complaints must be submitted before the explosion, in triplicate.',
+  'Complaints must be submitted before the explosion, in triplicate.',
 ];
-const DECOYS = ['I disagree', 'Ask me later', 'Read it aloud'];
+// Big, bold and wrong. Read to the end of it.
+const FAKES = ['I agree to explode', 'I agree to everything', 'I agree to pay for this'];
 
-export function Terms({ seed, onDone, onWrong }: TaskProps) {
-  const [page] = useState(() => {
-    const random = dice(seed);
-    const decoys = shuffle(DECOYS, random);
-    return { clauses: shuffle(CLAUSES, random), agreeAt: 8 + Math.floor(random() * 4), decoyAt: new Map([[3, decoys[0]!], [6, decoys[1]!]]), right: random() < 0.5 };
-  });
+export function contract(seed: number) {
+  const random = dice(seed), agreeAt = 4 + Math.floor(random() * 2);
+  return { clauses: shuffle(CLAUSES, random).slice(0, agreeAt + 3), agreeAt, fakeAt: 1 + Math.floor(random() * 2), fake: shuffle(FAKES, random)[0]!, right: random() < 0.5 };
+}
+
+export function Terms({ seed, end, onDone, onWrong }: TaskProps) {
+  const [page] = useState(() => contract(seed));
   return (
-    <div className="task terms">
-      <p className="shout">Agree to the terms<small>The real button is in there. It is very small.</small></p>
-      <div className="scroll" tabIndex={0}>
+    <>
+      <p className="shout">Find the tiny “I agree”</p>
+      <div className={`scroll ${end ?? ''}`} tabIndex={0}>
         {page.clauses.map((text, i) => (
           <Fragment key={text}>
             <p>{i + 1}. {text}</p>
-            {page.decoyAt.has(i) && <button className="decoy" onClick={onWrong}>{page.decoyAt.get(i)}</button>}
+            {i === page.fakeAt && <button className="decoy" onClick={onWrong}>{page.fake}</button>}
             {i === page.agreeAt && <div className={page.right ? 'agree right' : 'agree'}><button onClick={onDone}>I agree</button></div>}
           </Fragment>
         ))}
       </div>
-    </div>
+    </>
   );
 }

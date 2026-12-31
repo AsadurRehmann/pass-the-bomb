@@ -5,7 +5,7 @@ import type { Seen } from './net.ts';
 import { Fit, letters, nameOf } from './parts.tsx';
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} seconds`;
-const DOING = { runaway: 'Chasing a button', stroop: 'Naming a colour', terms: 'Reading the terms' } as const;
+const DOING = { runaway: 'Chasing a button', stroop: 'Naming a colour', terms: 'Reading the terms', balloon: 'Inflating a balloon', popups: 'Not touching anything', wires: 'Cutting a wire', feed: 'Feeding the bomb', fly: 'Swatting a fly' } as const;
 
 function lastSeen({ cause, task }: Death) {
   if (cause === 'left') return 'Leaving';

@@ -6,7 +6,9 @@
 // they held it, such as "6.2 seconds". A line is skipped if its facts are missing.
 // Keep to 60 characters. Mock what they did, never who they are.
 
-export type Cause = 'runaway' | 'stroop' | 'terms' | 'choosing' | 'left' | 'overtime' | 'any';
+import type { TaskKind } from './messages.ts';
+
+export type Cause = TaskKind | 'choosing' | 'left' | 'overtime' | 'any';
 
 export const LINES: Record<Cause, string[]> = {
   // Never caught the runaway button.
@@ -31,8 +33,6 @@ export const LINES: Record<Cause, string[]> = {
     'Given one word. It was too many.',
     'Killed by a word of six letters or fewer.',
     'Spent {time} on a quiz with two questions.',
-    'One in four chance. Beaten by the other three.',
-    'Hesitated in front of four large buttons.',
     'Answer pending at time of death. Still pending.',
     'The answer was on the screen, in large letters.',
     'Final answer not received. Nobody was waiting for it.',
@@ -56,6 +56,9 @@ export const LINES: Record<Cause, string[]> = {
     'This outcome is covered in full by clause four.',
     'Our lawyers are delighted.',
   ],
+
+  // No lines of their own yet, so these use the general ones.
+  balloon: [], popups: [], wires: [], feed: [], fly: [],
 
   // Did the task, then never picked anyone.
   choosing: [

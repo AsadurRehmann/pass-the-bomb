@@ -2,10 +2,16 @@ import { describe, expect, it } from 'vitest';
 import * as game from './game.ts';
 import type { Result, Room, Timer, World } from './game.ts';
 import { LINES } from '../shared/certificates.ts';
-import { HOST_GRACE_MS, MAX_TIMERS, MIN_WINDOW_MS, OVERTIME_THROWS, SCREEN_GRACE_MS, SHOW_LIMIT_MS, THROW_GRACE_MS, WINDOW_MS } from '../shared/constants.ts';
+import type { TaskKind } from '../shared/messages.ts';
+import { HOST_GRACE_MS, MAX_TIMERS, MIN_WINDOW_MS as REAL_MIN, OVERTIME_THROWS, SCREEN_GRACE_MS, SHOW_LIMIT_MS, THROW_GRACE_MS, WINDOW_MS } from '../shared/constants.ts';
+
+// Here every task gets the same time, so it does not matter which one is dealt.
+const MIN_WINDOW_MS = 4_000;
+const each = (ms: number) => Object.fromEntries(Object.keys(WINDOW_MS).map(k => [k, ms])) as Record<TaskKind, number>;
+const SAME = { ...game.SETTINGS, windowMs: each(7_000), minWindowMs: each(MIN_WINDOW_MS) };
 
 let ids = 0;
-const world = (over: Partial<World> = {}): World => ({ now: 1000, random: () => 0, newId: () => `id${++ids}`, settings: game.SETTINGS, ...over });
+const world = (over: Partial<World> = {}): World => ({ now: 1000, random: () => 0, newId: () => `id${++ids}`, settings: SAME, ...over });
 
 function ok(result: Result) {
   if (!result.ok) throw new Error(`Refused: ${result.code}`);
@@ -513,7 +519,7 @@ describe('the chain of timers always stops', () => {
 
 // Nobody explodes before a fair chance to do the task and throw.
 describe('a fair chance', () => {
-  const W = WINDOW_MS.runaway; // random is always 0, so this is always the task
+  const W = 7_000;
   const start = 1000; // when the test world starts every game
   const say = (room: Room, name: string, now: number, over = {}) =>
     game.shown(room, id(room, name), { roundId: room.roundId!, passSeq: room.passSeq, ...over }, world({ now }));
@@ -696,7 +702,7 @@ describe('death certificates', () => {
     const { room } = live('Ann', 'Bob', 'Cat');
     const thrown = ok(passTo(room, 'Ann', 'Bob')).room;
     const seen = ok(game.shown(thrown, id(room, 'Bob'), hold(thrown), world({ now: thrown.holdStartedAt + 500 }))).room;
-    expect(blow(seen).deaths).toMatchObject([{ playerId: id(room, 'Bob'), cause: 'runaway', task: 'runaway', heldMs: 59_500, fromId: id(room, 'Ann'), move: 'pass' }]);
+    expect(blow(seen).deaths).toMatchObject([{ playerId: id(room, 'Bob'), cause: 'stroop', task: 'stroop', heldMs: 59_500, fromId: id(room, 'Ann'), move: 'pass' }]);
   });
 
   it('blames nobody when the factory handed out the bomb', () => {
@@ -711,7 +717,7 @@ describe('death certificates', () => {
     expect(game.solved(done, id(room, 'Ann'), hold(room)).ok).toBe(false);
     expect(blow(done).deaths[0]!.cause).toBe('choosing');
     // The next holder starts from nothing again.
-    expect(blow(ok(passTo(done, 'Ann', 'Bob')).room).deaths[0]!.cause).toBe('runaway');
+    expect(blow(ok(passTo(done, 'Ann', 'Bob')).room).deaths[0]!.cause).toBe('stroop');
   });
 
   it('gives whoever left their own, with the victim always last', () => {
@@ -769,5 +775,66 @@ describe('death certificates', () => {
       expect(line.replace(/\{(name|from|time)\}/g, ''), line).not.toMatch(/[{}!\p{Extended_Pictographic}]/u);
     }
     expect(LINES.left.join()).not.toContain('{time}');
+  });
+});
+
+describe('dealing tasks', () => {
+  // A long game with real randomness, where everyone throws to anyone.
+  function dealt(seed: number, throws: number) {
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    let { room } = ok(game.start(lobby('Ann', 'Bob', 'Cat', 'Dan'), world({ random })));
+    const deals = [{ to: holder(room)!, kind: room.task!.kind }];
+    for (let i = 0; i < throws; i++) {
+      const others = room.players.filter(p => p.id !== room.holderId);
+      room = ok(game.pass(room, room.holderId!, { roundId: room.roundId!, passSeq: room.passSeq, targetId: others[Math.floor(random() * others.length)]!.id }, world({ random }))).room;
+      deals.push({ to: holder(room)!, kind: room.task!.kind });
+    }
+    return deals;
+  }
+
+  it('never deals the same task twice in a row, to the room or to a player', () => {
+    for (let seed = 1; seed < 20; seed++) {
+      const deals = dealt(seed * 977, 150), last: Record<string, string> = {};
+      deals.forEach((d, i) => {
+        if (i) expect(d.kind).not.toBe(deals[i - 1]!.kind);
+        expect(d.kind).not.toBe(last[d.to]);
+        last[d.to] = d.kind;
+      });
+    }
+  });
+
+  it('remembers across rounds', () => {
+    let { room, fuse } = live('Ann', 'Bob', 'Cat');
+    const before = room.task!.kind, boom = ok(fire(room, fuse));
+    room = ok(fire(boom.room, boom.timers[0]!)).room;
+    expect(room.phase).toBe('live');
+    expect(room.task!.kind).not.toBe(before);
+  });
+
+  it('deals every task about equally often', () => {
+    const count: Record<string, number> = {};
+    for (const { kind } of Array.from({ length: 10 }, (_, i) => dealt(4242 + i * 999, 399)).flat()) count[kind] = (count[kind] ?? 0) + 1;
+    expect(Object.keys(count).sort()).toEqual(Object.keys(WINDOW_MS).sort());
+    for (const n of Object.values(count)) expect(Math.abs(n - 500)).toBeLessThan(110);
+  });
+
+  it('gives each task its own window, and its own shortest one', () => {
+    const settings = game.SETTINGS;
+    for (const kind of Object.keys(WINDOW_MS) as TaskKind[]) {
+      expect(REAL_MIN[kind]).toBeLessThan(WINDOW_MS[kind]);
+      const deal = (overtime: number | null) => {
+        const { room } = live('Ann', 'Bob', 'Cat');
+        room.overtime = overtime;
+        room.lastTask = undefined;
+        // 0.999 / 8 steps through the list, so ask until this kind comes up.
+        for (let r = 0; r < 1; r += 0.01) {
+          const next = ok(game.pass(room, room.holderId!, { roundId: room.roundId!, passSeq: room.passSeq, targetId: id(room, 'Bob') }, world({ random: () => r, settings }))).room;
+          if (next.lastTask === kind) return next.windowMs;
+        }
+        throw new Error('never dealt');
+      };
+      expect(deal(null)).toBe(WINDOW_MS[kind]);
+      expect(deal(OVERTIME_THROWS - 1)).toBe(REAL_MIN[kind]);
+    }
   });
 });

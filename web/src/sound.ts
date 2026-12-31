@@ -75,6 +75,25 @@ export function boom() {
   for (const [i, wait] of [0.45, 0.62, 0.86, 1.2].entries()) tone(at + wait, 0.09, 'triangle', 1500 - i * 260, 500, 0.12); // bits landing
 }
 
+// Short noises for the tasks. Only the phone doing the task makes them.
+const now = (make: (at: number) => void) => () => { if (isOn()) make(audio!.currentTime); };
+export const noises = {
+  good: now(at => { tone(at, 0.09, 'square', 520, 540, 0.14); tone(at + 0.09, 0.18, 'square', 780, 800, 0.14); }),
+  bad: now(at => { tone(at, 0.42, 'sawtooth', 210, 70, 0.3); }),
+  pop: now(at => { noise(at, 0.16, 'highpass', 700, 2600, 1); tone(at, 0.1, 'square', 240, 60, 0.4); }),
+  snip: now(at => { noise(at, 0.05, 'highpass', 3200, 5200, 0.8); noise(at + 0.07, 0.05, 'highpass', 2600, 4600, 0.8); }),
+  zap: now(at => { for (let i = 0; i < 6; i++) tone(at + i * 0.06, 0.05, 'sawtooth', 90 + (i % 2) * 70, 60, 0.35); }),
+  chomp: now(at => { for (const i of [0, 1, 2]) noise(at + i * 0.13, 0.08, 'lowpass', 1400, 300, 0.9); }),
+  spit: now(at => { noise(at, 0.3, 'bandpass', 900, 300, 1); }),
+  slap: now(at => { noise(at, 0.07, 'bandpass', 1700, 500, 1.2); }),
+  dodge: now(at => { tone(at, 0.13, 'triangle', 420, 1100, 0.25); }),
+  stamp: now(at => { tone(at, 0.12, 'sine', 150, 50, 0.9); noise(at, 0.05, 'lowpass', 900, 200, 0.7); }),
+};
+// Higher as the balloon gets fuller.
+export function squeak(full: number) {
+  now(at => tone(at, 0.09, 'triangle', 500 + full * 900, 720 + full * 1300, 0.22))();
+}
+
 // The ticking gets faster with the bomb's mood and then with the danger, so with
 // time since the round started and never with time left.
 const TICK_MS = [720, 600, 490, 390, 310] as const;

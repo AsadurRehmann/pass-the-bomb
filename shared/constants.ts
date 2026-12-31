@@ -3,8 +3,11 @@ export const FUSE_MAX_S = 20;
 
 // Nobody explodes before a fair chance to do the task and throw. This is how
 // long each task gets, choosing a target included, from when it appears.
-export const WINDOW_MS = { runaway: 7_000, stroop: 7_000, terms: 9_000 } as const;
-export const MIN_WINDOW_MS = 4_000; // in overtime the window shrinks to this
+// Set with design/time-tasks.mjs, which plays them with pretend people: enough for a
+// slow one without a slip, and for an ordinary one with a slip. Only a burst balloon takes longer.
+export const WINDOW_MS = { runaway: 7_000, stroop: 6_500, terms: 7_500, balloon: 7_500, popups: 7_000, wires: 7_000, feed: 7_000, fly: 7_000 } as const;
+// In overtime the window shrinks to this, which an ordinary one still makes without a slip.
+export const MIN_WINDOW_MS = { runaway: 5_000, stroop: 5_000, terms: 5_500, balloon: 5_500, popups: 5_500, wires: 5_000, feed: 5_000, fly: 5_000 } as const;
 export const OVERTIME_THROWS = 5; // after the fuse has ended; then the bomb sticks
 export const SHOW_LIMIT_MS = 3_000; // how long a slow phone may take to show the task
 export const THROW_GRACE_MS = 500; // for a throw that was in time but still on its way

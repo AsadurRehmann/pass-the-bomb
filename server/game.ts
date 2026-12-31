@@ -5,7 +5,7 @@ import type { Death, ErrorCode, Phase, Snapshot, TaskKind } from '../shared/mess
 import { EXPLOSION_PAUSE_MS, FUSE_MAX_S, FUSE_MIN_S, HOST_GRACE_MS, MAX_PLAYERS, MAX_TIMERS, MIN_WINDOW_MS, NAME_MAX, OVERTIME_THROWS, SCREEN_GRACE_MS, SHOW_LIMIT_MS, THROW_GRACE_MS, WINDOW_MS } from '../shared/constants.ts';
 
 // key came with the join, so the same phone asking twice gets one seat. Secret.
-export type Player = { id: string; name: string; secret: string; key?: string; connId: string | null; alive: boolean };
+export type Player = { id: string; name: string; secret: string; key?: string; connId: string | null; lastTask?: TaskKind; alive: boolean };
 
 export type Room = {
   id: string;
@@ -28,6 +28,7 @@ export type Room = {
   move: Snapshot['move'];
   fromId: string | null;
   task: Snapshot['task'];
+  lastTask?: TaskKind; // the last one dealt in this room
   roundStartedAt: number;
   holdStartedAt: number;
   holdDueAt: number; // when the bomb moves on by itself, or in overtime explodes
@@ -59,7 +60,7 @@ export type Timer = { roomId: string; roundId: string; delayMs: number } & (
 
 export type Settings = {
   fuseMinS: number; fuseMaxS: number; explosionPauseMs: number;
-  windowMs: Record<TaskKind, number>; minWindowMs: number; overtimeThrows: number; showLimitMs: number; throwGraceMs: number;
+  windowMs: Record<TaskKind, number>; minWindowMs: Record<TaskKind, number>; overtimeThrows: number; showLimitMs: number; throwGraceMs: number;
   timerStepMs: number; // timers only come in multiples of this: SQS does whole seconds
 };
 export const SETTINGS: Settings = {
@@ -83,7 +84,7 @@ export type Result = Change | Refusal;
 
 const refuse = (code: Refusal['code']): Refusal => ({ ok: false, code });
 const IGNORED = refuse('ignored');
-const TASKS: TaskKind[] = ['runaway', 'stroop', 'terms'];
+const TASKS = Object.keys(WINDOW_MS) as TaskKind[];
 
 // Work on a copy, and count the version up so clients can spot old snapshots.
 // quiet: nobody can see a difference, so nobody needs to be told.
@@ -345,14 +346,18 @@ function giveBomb(room: Room, toId: string, move: Room['move'], world: World): T
   room.shownAt = null;
   room.solved = false;
   const { windowMs, minWindowMs, overtimeThrows, showLimitMs, throwGraceMs } = world.settings;
-  const task = { kind: pick(TASKS, world)!, seed: 1 + Math.floor(world.random() * 1e6) };
+  // Never the task everyone has just watched, nor the one this player had last.
+  const to = find(room, toId)!;
+  const kind = pick(TASKS.filter(t => t !== room.lastTask && t !== to.lastTask), world)!;
+  const task = { kind, seed: 1 + Math.floor(world.random() * 1e6) };
   room.task = task;
+  room.lastTask = to.lastTask = kind;
   room.windowMs = windowMs[task.kind];
   // Every catch after the fuse has ended gets less time, thrown or forced, and
   // the last one cannot throw at all. So overtime always ends.
   if (room.overtime !== null) {
     room.overtime++;
-    room.windowMs -= Math.round(((room.windowMs - minWindowMs) * Math.min(room.overtime, overtimeThrows)) / overtimeThrows);
+    room.windowMs -= Math.round(((room.windowMs - minWindowMs[kind]) * Math.min(room.overtime, overtimeThrows)) / overtimeThrows);
     if (isStuck(room, world)) room.task = null;
   }
   const delayMs = wholeSteps(showLimitMs + room.windowMs + throwGraceMs, world);

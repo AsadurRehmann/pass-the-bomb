@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { MAX_PLAYERS, NAME_MAX } from '../../shared/constants.ts';
 import type { ErrorCode } from '../../shared/messages.ts';
 import { boot } from './art.ts';
@@ -6,9 +6,9 @@ import { AfterBlast, Explosion, rays, whyStopped, Winner } from './endings.tsx';
 import { later } from './later.ts';
 import { Certificate, deathOf } from './Certificate.tsx';
 import { useGame, type Refused, type Seen } from './net.ts';
-import { aliveCount, Art, Bomb, Fit, letters, nameOf, Reconnecting, reducedMotion, shake, useDanger, useMood, useSize } from './parts.tsx';
+import { aliveCount, Art, Bomb, Fit, letters, nameOf, Reconnecting, shake, useDanger, useMood, useSize } from './parts.tsx';
 import { useSoundOn, useTicking } from './sound.ts';
-import { TASKS } from './tasks/index.ts';
+import { RunTask } from './tasks/Run.tsx';
 
 // Only whoever hosts needs the lobby, with its QR code.
 const Lobby = lazy(later(() => import('./Lobby.tsx').then(m => ({ default: m.Lobby }))));
@@ -221,26 +221,13 @@ function Holding({ state, me, onShown, onSolved, throwing, refused, onPass }: { 
   useTicking(true, mood, danger);
   useShown(onShown);
   const [done, setDone] = useState(false);
-  const [slips, setSlips] = useState(0);
   const screen = useRef<HTMLElement>(null);
   const task = state.task!;
-  const Task = TASKS[task.kind];
   const from = state.move === 'start' ? '' : nameOf(state, state.fromId);
 
   useEffect(() => {
     navigator.vibrate?.([80, 60, 160]);
     shake(screen.current, 12, 320);
-  }, []);
-
-  const onDone = useCallback(() => { setDone(true); onSolved(); }, []);
-  const onWrong = useCallback(() => {
-    setSlips(n => n + 1);
-    navigator.vibrate?.(150);
-    const shift = (x: number, y: number, r: number) => ({ transform: `translate(${x}px, ${y}px) rotate(${r}deg)` });
-    screen.current?.animate(
-      reducedMotion() ? [{ opacity: 0.3 }, { opacity: 1 }] : [shift(0, 0, 0), shift(-16, 5, -1.5), shift(14, -6, 1.5), shift(-12, -4, -1), shift(9, 4, 1), shift(-5, 0, 0), shift(0, 0, 0)],
-      { duration: 380 },
-    );
   }, []);
 
   if (done) return <Choose state={state} me={me} mood={mood} danger={danger} throwing={throwing} refused={refused} onPass={onPass} />;
@@ -250,8 +237,7 @@ function Holding({ state, me, onShown, onSolved, throwing, refused, onPass }: { 
         <h1 className="shout cut"><span>You have</span><span>the bomb</span></h1>
         <p>{from ? `${state.move === 'pass' ? 'Thrown by' : 'Dropped by'} ${from}` : 'It starts with you'}</p>
       </div>
-      <Bomb mood={mood} danger={danger} className="holder" />
-      <Task key={slips} seed={task.seed + slips * 7919} onDone={onDone} onWrong={onWrong} />
+      <RunTask kind={task.kind} seed={task.seed} mood={mood} danger={danger} onSolved={onSolved} onDone={() => setDone(true)} />
     </main>
   );
 }

@@ -17,7 +17,8 @@ import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 // A service with fake phones. Every store call takes a moment, so two messages
 // sent together really do overlap. With no lobby pause, nothing waits at all.
 // Most tests are not about the fair window, so by default there is none.
-const NO_WINDOW: Settings = { ...SETTINGS, windowMs: { runaway: 0, stroop: 0, terms: 0 }, minWindowMs: 0, showLimitMs: 0, throwGraceMs: 0 };
+const each = (ms: number) => Object.fromEntries(Object.keys(SETTINGS.windowMs).map(k => [k, ms])) as Settings['windowMs'];
+const NO_WINDOW: Settings = { ...SETTINGS, windowMs: each(0), minWindowMs: each(0), showLimitMs: 0, throwGraceMs: 0 };
 
 function makeSetup(memory: Store = memoryStore(), lobbyPauseMs = 20, settings = NO_WINDOW) {
   const timers: Timer[] = [];
@@ -600,7 +601,7 @@ describe('over real sockets', () => {
   afterEach(() => stop());
 
   it('40 bots play a whole game to one winner', async () => {
-    const server = await startWsServer({ settings: { fuseMinS: 0.06, fuseMaxS: 0.06, windowMs: { runaway: 40, stroop: 40, terms: 40 }, minWindowMs: 20, overtimeThrows: 5, showLimitMs: 15, throwGraceMs: 0, explosionPauseMs: 10, timerStepMs: 1 } });
+    const server = await startWsServer({ settings: { fuseMinS: 0.06, fuseMaxS: 0.06, windowMs: each(40), minWindowMs: each(20), overtimeThrows: 5, showLimitMs: 15, throwGraceMs: 0, explosionPauseMs: 10, timerStepMs: 1 } });
     stop = server.stop;
     const host = new WebSocket(server.url), game = follow();
     const result = await new Promise<Snapshot>((resolve, reject) => {
