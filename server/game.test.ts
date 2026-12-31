@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import * as game from './game.ts';
 import type { Result, Room, Timer, World } from './game.ts';
-import { HOST_GRACE_MS, MAX_TIMERS, SCREEN_GRACE_MS } from '../shared/constants.ts';
+import { LINES } from '../shared/certificates.ts';
+import { HOST_GRACE_MS, MAX_TIMERS, MIN_WINDOW_MS, OVERTIME_THROWS, SCREEN_GRACE_MS, SHOW_LIMIT_MS, THROW_GRACE_MS, WINDOW_MS } from '../shared/constants.ts';
 
 let ids = 0;
 const world = (over: Partial<World> = {}): World => ({ now: 1000, random: () => 0, newId: () => `id${++ids}`, settings: game.SETTINGS, ...over });
@@ -35,7 +36,8 @@ const back = (room: Room, name: string, over: Partial<World> = {}) => {
   const p = room.players.find(p => p.name === name)!;
   return ok(game.rejoin(room, `c2-${name}`, p.id, p.secret, world(over))).room;
 };
-const fire = (room: Room, timer: Timer) => game.timerFired(room, timer, world());
+// Long after the bomb arrived, unless a test says otherwise.
+const fire = (room: Room, timer: Timer, now = room.holdStartedAt + 60_000) => game.timerFired(room, timer, world({ now }));
 
 describe('joining', () => {
   it('cleans names and refuses bad, taken and late ones', () => {
@@ -225,7 +227,7 @@ describe('the last two players', () => {
     const alone = drop(room, 'Bob');
     expect(fire(alone, hold).ok).toBe(false); // nobody to give it to
     expect(holder(back(alone, 'Bob', { now: 2000 }))).toBe('Ann'); // Ann still has time
-    expect(holder(back(alone, 'Bob', { now: 9500 }))).toBe('Bob'); // Ann ran out
+    expect(holder(back(alone, 'Bob', { now: room.holdDueAt }))).toBe('Bob'); // Ann ran out
   });
 
   it('has no winner if both leave', () => {
@@ -243,7 +245,7 @@ describe('lost timers', () => {
   it('explodes a round whose fuse never arrived, but only once it is clearly late', () => {
     const { room, fuse } = live('Ann', 'Bob', 'Cat');
     const due = 1000 + fuse.delayMs;
-    const held = { ...room, holdStartedAt: due }; // the hold itself is fine
+    const held = { ...room, holdDueAt: 1e9 }; // the hold itself is fine
     expect(at(held, due + LATE - 1).ok).toBe(false);
     const { room: next, timers } = ok(at(held, due + LATE));
     expect(next.phase).toBe('exploded');
@@ -254,9 +256,9 @@ describe('lost timers', () => {
 
   it('moves the bomb on when the hold limit never arrived', () => {
     const { room } = live('Ann', 'Bob', 'Cat');
-    const limit = 1000 + game.SETTINGS.holdLimitMs;
-    expect(at(room, limit + LATE - 1).ok).toBe(false);
-    expect(ok(at(room, limit + LATE)).room).toMatchObject({ phase: 'live', move: 'forced' });
+    const calm = { ...room, dueAt: 1e9 }, limit = room.holdDueAt;
+    expect(at(calm, limit + LATE - 1).ok).toBe(false);
+    expect(ok(at(calm, limit + LATE)).room).toMatchObject({ phase: 'live', move: 'forced' });
   });
 
   it('starts the next round when that timer never arrived', () => {
@@ -457,8 +459,9 @@ describe('the chain of timers always stops', () => {
   });
 
   it('leaves plenty of room for the longest fair game', () => {
-    // 39 rounds of 20 seconds, with a pass every 2 seconds, faster than any task.
-    expect(39 * (2 + 20 / 2)).toBeLessThan(MAX_TIMERS / 2);
+    // 39 rounds of 20 seconds with a pass every 2 seconds, faster than any
+    // task, and then every bit of overtime with two timers for each catch.
+    expect(39 * (2 + 20 / 2 + 2 * (OVERTIME_THROWS + 1))).toBeLessThan(MAX_TIMERS);
   });
 
   it('plays on while the big screen refreshes', () => {
@@ -480,7 +483,7 @@ describe('the chain of timers always stops', () => {
 
   it('ends it even if that timer is lost, but not early', () => {
     const { room } = screenGone(live('Ann', 'Bob', 'Cat').room);
-    const steady = { ...room, dueAt: 1e9, holdStartedAt: 1e9 };
+    const steady = { ...room, dueAt: 1e9, holdDueAt: 1e9 };
     expect(game.catchUp(steady, world({ now: 1000 + SCREEN_GRACE_MS + 999 })).ok).toBe(false);
     expect(ok(game.catchUp(steady, world({ now: 1000 + SCREEN_GRACE_MS + 1000 }))).room.stopped).toBe('no-host');
   });
@@ -503,7 +506,268 @@ describe('the chain of timers always stops', () => {
     for (const name of ['Bob', 'Cat']) room = ok(game.join(room, `c-${name}`, name, world())).room;
     const left = ok(game.disconnect(ok(game.start(room, world())).room, 'c-Ann', world()));
     expect(left.timers.map(t => t.type)).not.toContain('screen');
-    const later = ok(game.catchUp({ ...left.room, dueAt: 1e9, holdStartedAt: 1e9 }, world({ now: 1000 + 10 * SCREEN_GRACE_MS }))).room;
+    const later = ok(game.catchUp({ ...left.room, dueAt: 1e9, holdDueAt: 1e9 }, world({ now: 1000 + 10 * SCREEN_GRACE_MS }))).room;
     expect(later).toMatchObject({ phase: 'live', stopped: null }); // someone stood in
+  });
+});
+
+// Nobody explodes before a fair chance to do the task and throw.
+describe('a fair chance', () => {
+  const W = WINDOW_MS.runaway; // random is always 0, so this is always the task
+  const start = 1000; // when the test world starts every game
+  const say = (room: Room, name: string, now: number, over = {}) =>
+    game.shown(room, id(room, name), { roundId: room.roundId!, passSeq: room.passSeq, ...over }, world({ now }));
+  const throwAt = (room: Room, to: string, now: number) =>
+    game.pass(room, room.holderId!, { roundId: room.roundId!, passSeq: room.passSeq, targetId: id(room, to) }, world({ now }));
+  // The fuse ends while Ann, who saw her task straight away, still has time.
+  function overtime() {
+    const { room, fuse } = live('Ann', 'Bob', 'Cat', 'Dan');
+    const seen = ok(say(room, 'Ann', start + 200)).room;
+    return ok(fire(seen, fuse, start + 3000));
+  }
+
+  it('explodes at once if the holder has already had their time', () => {
+    const { room, fuse } = live('Ann', 'Bob', 'Cat');
+    const seen = ok(say(room, 'Ann', start + 200)).room;
+    expect(ok(fire(seen, fuse, start + 200 + W + THROW_GRACE_MS)).room.phase).toBe('exploded');
+  });
+
+  it('waits for the window when the fuse ends inside it, then explodes', () => {
+    const { room, timers } = overtime();
+    expect(room.phase).toBe('live');
+    expect(timers.map(t => t.type)).toEqual(['blast']);
+    const end = start + 200 + W + THROW_GRACE_MS;
+    expect(start + 3000 + timers[0]!.delayMs).toBeGreaterThanOrEqual(end);
+    expect(start + 3000 + timers[0]!.delayMs).toBeLessThan(end + 1000); // SQS only does whole seconds
+    expect(fire(room, timers[0]!, end - 500).ok).toBe(false);
+    const boom = ok(fire(room, timers[0]!, end)).room;
+    expect(nameOf(boom, boom.victimId)).toBe('Ann');
+  });
+
+  it('counts a throw made in time, and the old blast then does nothing', () => {
+    const { room, timers } = overtime();
+    const thrown = ok(throwAt(room, 'Bob', start + 200 + W)).room;
+    expect(holder(thrown)).toBe('Bob');
+    expect(fire(thrown, timers[0]!).ok).toBe(false);
+  });
+
+  it('counts from when the task appears, not from when it was sent', () => {
+    const { room, fuse } = live('Ann', 'Bob', 'Cat');
+    const slow = ok(say(room, 'Ann', start + 2500)).room;
+    expect(ok(fire(slow, fuse, start + W + THROW_GRACE_MS)).room.phase).toBe('live');
+    expect(ok(fire(slow, fuse, start + 2500 + W + THROW_GRACE_MS)).room.phase).toBe('exploded');
+  });
+
+  it('gives a phone that never answers a limited wait', () => {
+    const { room, fuse, hold } = live('Ann', 'Bob', 'Cat');
+    const end = SHOW_LIMIT_MS + W + THROW_GRACE_MS;
+    expect(ok(fire(room, fuse, start + end)).room.phase).toBe('exploded');
+    const waiting = ok(fire(room, fuse, start + 10));
+    expect(waiting.room.phase).toBe('live');
+    expect(waiting.timers).toEqual([]); // the hold timer ends it
+    expect(hold.delayMs).toBeGreaterThanOrEqual(end);
+    expect(ok(fire(waiting.room, hold, start + hold.delayMs)).room.phase).toBe('exploded');
+  });
+
+  it('cannot be stretched by saying it late, twice, or for someone else', () => {
+    const { room } = live('Ann', 'Bob', 'Cat');
+    expect(say(room, 'Ann', start + SHOW_LIMIT_MS).ok).toBe(false);
+    const seen = ok(say(room, 'Ann', start + 100)).room;
+    expect(say(seen, 'Ann', start + 2000).ok).toBe(false);
+    expect(say(room, 'Bob', start + 100).ok).toBe(false);
+    expect(say(room, 'Ann', start + 100, { passSeq: 99 }).ok).toBe(false);
+    expect(say(room, 'Ann', start + 100, { roundId: 'old' }).ok).toBe(false);
+  });
+
+  it('starts the clock when a slow phone answers after the fuse has ended', () => {
+    const { room, fuse } = live('Ann', 'Bob', 'Cat');
+    const waiting = ok(fire(room, fuse, start + 100)).room;
+    const { timers } = ok(say(waiting, 'Ann', start + 1000));
+    expect(timers).toMatchObject([{ type: 'blast', passSeq: room.passSeq }]);
+    expect(timers[0]!.delayMs).toBeGreaterThanOrEqual(W + THROW_GRACE_MS);
+  });
+
+  it('shrinks the window with every overtime catch, then sticks', () => {
+    let { room } = overtime(), now = start + 4000;
+    const windows: number[] = [];
+    for (let i = 1; i <= OVERTIME_THROWS; i++) {
+      expect(game.toSnapshot(room, now).stuck).toBe(false);
+      room = ok(throwAt(room, i % 2 ? 'Bob' : 'Cat', now)).room;
+      const { timers } = ok(say(room, holder(room)!, now));
+      expect(timers.map(t => t.type)).toEqual(['blast']);
+      windows.push(room.windowMs);
+      now += 1000;
+    }
+    expect([...windows].sort((a, b) => b - a)).toEqual(windows);
+    expect(windows[0]!).toBeLessThan(W);
+    expect(windows.at(-1)).toBe(MIN_WINDOW_MS);
+    expect(game.toSnapshot(room, now)).toMatchObject({ stuck: true, task: null });
+    expect(throwAt(room, 'Dan', now).ok).toBe(false);
+    const end = ok(say(room, holder(room)!, now));
+    const boom = ok(fire(end.room, end.timers[0]!, now + end.timers[0]!.delayMs)).room;
+    expect(boom.victimId).toBe(room.holderId);
+  });
+
+  it('never gives less than the shortest window, whatever the task', () => {
+    for (const random of [0, 0.4, 0.9]) {
+      const w = world({ random: () => random });
+      let room = ok(game.start(lobby('Ann', 'Bob', 'Cat'), w)).room;
+      room = { ...room, overtime: 0 };
+      for (let i = 0; i < OVERTIME_THROWS; i++) {
+        const to = room.players.find(p => p.id !== room.holderId)!;
+        room = ok(game.pass(room, room.holderId!, { roundId: room.roundId!, passSeq: room.passSeq, targetId: to.id }, w)).room;
+        expect(room.windowMs).toBeGreaterThanOrEqual(MIN_WINDOW_MS);
+      }
+    }
+  });
+
+  it('moves the bomb on if the holder leaves in overtime, and that counts as a catch', () => {
+    const { room } = overtime();
+    const left = drop(room, 'Ann');
+    expect(holder(left)).not.toBe('Ann');
+    expect(left.overtime).toBe(1);
+  });
+
+  it('cannot be escaped by leaving once the bomb is stuck', () => {
+    const stuck: Room = { ...overtime().room, overtime: OVERTIME_THROWS, windowMs: MIN_WINDOW_MS };
+    const left = ok(game.disconnect(stuck, 'c-Ann', world({ now: start + 4000 })));
+    expect(holder(left.room)).toBe('Ann');
+    expect(holder(back(left.room, 'Ann', { now: start + 4500 }))).toBe('Ann');
+    const boom = ok(game.catchUp(left.room, world({ now: 1e9 }))).room;
+    expect(boom.phase).toBe('exploded');
+    expect(alive(boom)).toEqual(['Bob', 'Cat', 'Dan']);
+  });
+
+  it('explodes a holder who does nothing in overtime, rather than moving the bomb', () => {
+    const { room, fuse, hold } = live('Ann', 'Bob', 'Cat');
+    expect(ok(fire(room, hold, start + hold.delayMs)).room.move).toBe('forced'); // before the fuse has ended
+    const over = ok(fire(room, fuse, start + 100)).room;
+    const boom = ok(fire(over, hold, start + hold.delayMs)).room;
+    expect(nameOf(boom, boom.victimId)).toBe('Ann');
+  });
+
+  it('never moves the bomb away before the window has ended', () => {
+    const { hold } = live('Ann', 'Bob', 'Cat');
+    expect(hold.delayMs).toBeGreaterThanOrEqual(SHOW_LIMIT_MS + W + THROW_GRACE_MS);
+  });
+
+  it('ends even if the timer for the blast is lost, but only once it is late', () => {
+    const { room, timers } = overtime();
+    const due = start + 3000 + timers[0]!.delayMs;
+    expect(game.catchUp(room, world({ now: due + 999 })).ok).toBe(false);
+    expect(ok(game.catchUp(room, world({ now: due + 1000 }))).room.phase).toBe('exploded');
+  });
+
+  it('ignores a second fuse, and the blast of another hold or round', () => {
+    const { room, timers } = overtime();
+    const { fuse } = live('Ann', 'Bob');
+    expect(fire(room, { ...fuse, roundId: room.roundId! }).ok).toBe(false);
+    expect(fire(room, { ...timers[0]!, passSeq: 99 } as Timer).ok).toBe(false);
+    expect(fire(room, { ...timers[0]!, roundId: 'old' }).ok).toBe(false);
+    const { room: calm } = live('Ann', 'Bob');
+    expect(fire(calm, { type: 'blast', roomId: 'TEST', roundId: calm.roundId!, passSeq: calm.passSeq, delayMs: 0 }).ok).toBe(false);
+  });
+
+  it('starts the next round without any overtime', () => {
+    const { room, timers } = overtime();
+    const boom = ok(fire(room, timers[0]!));
+    expect(ok(fire(boom.room, boom.timers[0]!)).room).toMatchObject({ phase: 'live', overtime: null, windowMs: W });
+  });
+
+  it('tells nobody that the fuse has ended, or when', () => {
+    const before = live('Ann', 'Bob', 'Cat', 'Dan');
+    const seen = ok(say(before.room, 'Ann', start + 200)).room;
+    const after = ok(fire(seen, before.fuse, start + 3000)).room;
+    const plain = (room: Room) => ({ ...game.toSnapshot(room, start + 3000), version: 0 });
+    expect(plain(after)).toEqual(plain(seen));
+    expect(JSON.stringify(plain(after))).not.toMatch(/overtime|window|blast|due|shown/i);
+  });
+});
+
+describe('death certificates', () => {
+  const at = { now: 4000 };
+  const hold = (room: Room) => ({ roundId: room.roundId!, passSeq: room.passSeq });
+  const blow = (room: Room, random = 0.5) => {
+    const late = room.holdStartedAt + 60_000;
+    return ok(game.timerFired(room, { type: 'fuse', roomId: 'TEST', roundId: room.roundId!, delayMs: 0 }, world({ now: late, random: () => random }))).room;
+  };
+
+  it('says what they were doing, for how long, and who threw it', () => {
+    const { room } = live('Ann', 'Bob', 'Cat');
+    const thrown = ok(passTo(room, 'Ann', 'Bob')).room;
+    const seen = ok(game.shown(thrown, id(room, 'Bob'), hold(thrown), world({ now: thrown.holdStartedAt + 500 }))).room;
+    expect(blow(seen).deaths).toMatchObject([{ playerId: id(room, 'Bob'), cause: 'runaway', task: 'runaway', heldMs: 59_500, fromId: id(room, 'Ann'), move: 'pass' }]);
+  });
+
+  it('blames nobody when the factory handed out the bomb', () => {
+    expect(blow(live('Ann', 'Bob').room).deaths[0]).toMatchObject({ fromId: null, move: 'start' });
+  });
+
+  it('knows a finished task from an unfinished one, but only from the holder', () => {
+    const { room } = live('Ann', 'Bob', 'Cat');
+    expect(game.solved(room, id(room, 'Bob'), hold(room)).ok).toBe(false);
+    expect(game.solved(room, id(room, 'Ann'), { ...hold(room), passSeq: 99 }).ok).toBe(false);
+    const done = ok(game.solved(room, id(room, 'Ann'), hold(room))).room;
+    expect(game.solved(done, id(room, 'Ann'), hold(room)).ok).toBe(false);
+    expect(blow(done).deaths[0]!.cause).toBe('choosing');
+    // The next holder starts from nothing again.
+    expect(blow(ok(passTo(done, 'Ann', 'Bob')).room).deaths[0]!.cause).toBe('runaway');
+  });
+
+  it('gives whoever left their own, with the victim always last', () => {
+    const { room } = live('Ann', 'Bob', 'Cat', 'Dan');
+    const { deaths } = blow(drop(room, 'Cat'));
+    expect(deaths.map(d => [nameOf(room, d.playerId), d.cause])).toEqual([['Cat', 'left'], ['Ann', 'runaway']]);
+    expect(deaths[0]).toMatchObject({ heldMs: null, fromId: null, task: null });
+  });
+
+  it('writes one for a stuck holder', () => {
+    const { room } = live('Ann', 'Bob', 'Cat');
+    const stuck: Room = { ...room, overtime: OVERTIME_THROWS, task: null };
+    const boom = ok(game.timerFired(stuck, { type: 'blast', roomId: 'TEST', roundId: room.roundId!, passSeq: room.passSeq, delayMs: 0 }, world({ now: 1e9 }))).room;
+    expect(boom.deaths[0]).toMatchObject({ cause: 'overtime', task: null });
+  });
+
+  it('never repeats a line, and does without one when they run out', () => {
+    const names = Array.from({ length: 40 }, (_, i) => `P${i}`);
+    for (const random of [0, 0.3, 0.7]) {
+      let room = ok(game.start(lobby(...names), world())).room;
+      while (room.phase === 'live') room = ok(game.timerFired(blow(room, random), { type: 'next', roomId: 'TEST', roundId: room.roundId!, delayMs: 0 }, world({ random: () => random }))).room;
+      const lines = room.deaths.map(d => d.line).filter(line => line !== null);
+      expect(room.deaths).toHaveLength(39);
+      expect(new Set(lines).size).toBe(lines.length);
+    }
+    const { room } = live('Ann', 'Bob', 'Cat');
+    const all = Object.values(LINES).flat().map(line => ({ playerId: 'x', cause: 'any' as const, task: null, heldMs: null, fromId: null, move: 'start' as const, line }));
+    expect(blow({ ...room, deaths: all }).deaths.at(-1)!.line).toBeNull();
+  });
+
+  it('never uses a line whose facts are missing', () => {
+    for (let r = 0; r < 1; r += 0.01) {
+      const { room } = live('Ann', 'Bob', 'Cat');
+      expect(blow(ok(game.solved(room, id(room, 'Ann'), hold(room))).room, r).deaths[0]!.line).not.toContain('{from}');
+      expect(blow(drop(room, 'Cat'), r).deaths[0]!.line).not.toContain('{time}');
+    }
+  });
+
+  it('starts again with a new game, and copes with a room from an older version', () => {
+    const boom = blow(live('Ann', 'Bob').room);
+    const over = ok(game.timerFired(boom, { type: 'next', roomId: 'TEST', roundId: boom.roundId!, delayMs: 0 }, world(at))).room;
+    expect(over.deaths).toHaveLength(1);
+    expect(ok(game.again(over)).room.deaths).toEqual([]);
+    const old = { ...live('Ann', 'Bob', 'Cat').room, deaths: undefined } as unknown as Room;
+    expect(game.toSnapshot(old, 0).deaths).toEqual([]);
+    expect(blow(old).deaths).toHaveLength(1);
+  });
+
+  it('has short lines, none twice, with only words it can fill in', () => {
+    const all = Object.values(LINES).flat();
+    expect(new Set(all).size).toBe(all.length);
+    expect(all.length).toBeGreaterThanOrEqual(60);
+    for (const line of all) {
+      expect(line.length, line).toBeLessThanOrEqual(60);
+      expect(line.replace(/\{(name|from|time)\}/g, ''), line).not.toMatch(/[{}!\p{Extended_Pictographic}]/u);
+    }
+    expect(LINES.left.join()).not.toContain('{time}');
   });
 });

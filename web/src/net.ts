@@ -42,7 +42,7 @@ export function useGame(role: 'host' | 'player', roomId = '', pingEveryMs = 20_0
     if (ws?.readyState !== WebSocket.OPEN) return false;
     const text = JSON.stringify(message);
     ws.send(text);
-    if (message.type === 'ping') return true;
+    if (message.type === 'ping' || message.type === 'shown' || message.type === 'solved') return true; // no answer comes, and none is needed
     clearInterval(resend.current);
     let left = 4;
     resend.current = window.setInterval(() => {

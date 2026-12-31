@@ -16,11 +16,18 @@ button:focus-visible, input:focus-visible, .scroll:focus-visible { outline: 4px 
 
 /* The bomb fidgets more as it panics. Only the mood sets this, never the fuse. */
 .spark, .bit { transform-box: fill-box; transform-origin: center; }
+/* Danger also only counts from the start of the round. The bomb swells and its
+   spark grows. The fuse itself always stays the same length. */
+[class*="danger-"] { transform-origin: 50% 90%; scale: calc(1 + var(--danger, 0) * .015); transition: scale .4s cubic-bezier(.3, 1.8, .5, 1); }
+.danger-1 { --danger: 1; } .danger-2 { --danger: 2; } .danger-3 { --danger: 3; } .danger-4 { --danger: 4; } .danger-5 { --danger: 5; } .danger-6 { --danger: 6; }
+.spark polygon { transform-box: fill-box; transform-origin: center; scale: calc(1 + var(--danger, 0) * .05); }
+/* No room to grow between the names and the headline. */
+.flying [class*="danger-"] { scale: 1; } .flying .spark polygon { scale: 1; }
 .spark { animation: spark .5s steps(3) infinite; }
 @keyframes spark { 50% { scale: 1.18; rotate: 14deg; } }
 .mood-3 .bomb { animation: tremble .16s linear infinite; }
 .mood-4 .bomb { animation: tremble .09s linear infinite; }
-@keyframes tremble { 25% { translate: -.6% .3%; } 75% { translate: .6% -.3%; } }
+@keyframes tremble { 25% { translate: calc(-.6% - var(--danger, 0) * .16%) .3%; } 75% { translate: calc(.6% + var(--danger, 0) * .16%) -.3%; } }
 
 /* Inputs must stay selectable, or Safari will not let anyone type. */
 input { user-select: text; -webkit-user-select: text; }
@@ -104,6 +111,22 @@ body:has(.explosion, .holding) { background: var(--red); }
 @keyframes blast { from { transform: scale(.05) rotate(-24deg); } 55% { transform: scale(1.22) rotate(3deg); } }
 @keyframes slam { from { opacity: 0; transform: translateY(-50%) rotate(4deg) scale(2.2); } }
 @keyframes fling { from { transform: translate(var(--dx), var(--dy)) rotate(-300deg); } }
+/* The death certificate. Everything is sized from its own width, so the same
+   paper works on the projector, on the plate and on a small phone. */
+.certificate { container-type: inline-size; position: relative; width: min(66vw, 112vh); background: var(--cream); color: var(--ink); border: .8vh solid var(--ink); box-shadow: 1.4vh 1.4vh 0 var(--ink), inset 0 0 0 .7vh var(--cream), inset 0 0 0 1vh var(--ink); text-align: left; }
+.certificate > * { margin-left: 4.5cqw; margin-right: 4.5cqw; }
+.certificate header { display: flex; justify-content: space-between; margin-top: 3.4cqw; padding-bottom: 1cqw; border-bottom: .4cqw solid var(--ink); font-size: 3.3cqw; font-weight: 700; }
+.deceased { margin-top: 2.6cqw; } .deceased h1 { color: var(--red); }
+.remark { margin-top: 2cqw; font-size: 6.4cqw; font-weight: 800; font-stretch: 84%; line-height: 1.06; }
+.certificate dl { display: flex; gap: 3cqw; min-height: 12.5cqw; margin-top: 3cqw; margin-bottom: 2.4cqw; padding-top: 1.6cqw; padding-right: 19cqw; border-top: .4cqw solid var(--ink); }
+.certificate dt { font-size: 2.8cqw; } .certificate dd { margin: 0; font-size: calc(3.7cqw * var(--fit, 1)); font-weight: 800; font-stretch: 84%; white-space: nowrap; }
+.certificate .seal { position: absolute; right: 2.6cqw; bottom: 2.6cqw; margin: 0; padding: .16em .24em .1em; font-size: 7.6cqw; color: var(--red); background: var(--cream); border: .09em solid var(--red); outline: .05em solid var(--red); outline-offset: .06em; transform: rotate(-9deg); }
+.explosion .certificate { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%) rotate(-2deg); }
+.certificate.arriving { animation: filed .26s cubic-bezier(.2, 0, .2, 1) .36s backwards; }
+.arriving .seal { animation: stamp .2s cubic-bezier(.6, 0, 1, .6) .65s backwards; }
+@keyframes filed { from { opacity: 0; transform: translate(-50%, -50%) rotate(8deg) scale(2); } }
+.certificate.filing { position: absolute; left: 50%; top: 50%; width: min(45vw, 80vh); transform: translate(-50%, -50%) rotate(-2deg); }
+.desk { position: absolute; inset: 0 0 40%; display: grid; place-items: center; } .desk .certificate { width: min(88vw, 84vh); transform: rotate(-1.5deg); }
 .sign { position: absolute; right: 3vw; bottom: 5vh; max-width: 36vw; background: var(--cream); border: .8vh solid var(--ink); box-shadow: 1.4vh 1.4vh 0 var(--ink); padding: 1.6vh 1.6vw; display: flex; align-items: center; gap: 1.4vw; font-size: 3.3vh; line-height: 1.1; }
 .sign b { font-size: 11vh; color: var(--red); }
 
@@ -146,12 +169,14 @@ body:has(.explosion, .holding) { background: var(--red); }
 .out > h1 { padding: 30px 12px 0; font-size: min(20vw, 17vh); text-align: center; }
 .boots { position: absolute; left: 50%; top: 27%; height: 26%; transform: translateX(-50%); }
 .boots svg { height: 100%; }
+.plate.hot { background: var(--mustard); }
 .out .plate { color: var(--ink); }
 
 /* Phone: holding the bomb */
 .holding { --boot: var(--mustard); background: var(--red); display: grid; grid-template: auto 1fr 44% / minmax(0, 1fr); }
 .holding.stroop, .holding.terms { grid-template-rows: auto 1fr 53%; }
 .holding h1 { padding: 20px 18px 0; font-size: min(21.6vw, 13vh); }
+.holding.stuck h1 { font-size: min(19.4vw, 13vh); } .stuck .task { justify-content: center; } .holding.stuck .task > p { font-size: min(15vw, 9vh); white-space: normal; line-height: .95; } .stuck .task small { font-size: 21px; margin-top: 14px; }
 .head p { padding: 10px 20px 4px; color: var(--cream); font-size: 19px; line-height: 1.1; }
 .holder { position: relative; animation: drop .4s cubic-bezier(.5, 0, .7, 1) backwards; transform-origin: 50% 100%; }
 @keyframes drop { 0% { transform: translateY(-140%); } 60% { transform: scale(1.14, .82); } 82% { transform: scale(.97, 1.04); } }
@@ -197,6 +222,7 @@ body:has(.explosion, .holding) { background: var(--red); }
   .clock-in h1 { padding: 6vh 0 0 4vw; font-size: 22vh; }
   .holding, .holding.stroop, .holding.terms { grid-template: auto 1fr / 48% 52%; }
   .holding h1 { padding: 6vh 0 0 4vw; font-size: min(10.2vw, 21vh); } .head p { padding: 2.4vh 0 0 4vw; font-size: max(17px, 3.4vh); }
+  .holding.stuck h1 { font-size: min(9.6vw, 21vh); } .stuck .task small { font-size: 3.4vh; }
   .holding .task { grid-area: 1 / 2 / 3 / 3; border-top: 0; border-left: 1.4vh solid var(--ink); padding: 5vh 3vw; }
   .holding .yard { margin: -5vh -3vw 0; }
   .task > p { font-size: 10vh; } .task small { font-size: 3vh; }
@@ -253,6 +279,11 @@ body:has(.explosion, .holding) { background: var(--red); }
   .winner:has(.foot .press) .hero { top: 3%; width: min(66vw, 34dvh); } .winner:has(.foot .press) .who { top: 43%; }
   .winner:has(.foot .press) .crowd div { bottom: 96px !important; }
   .stamping { margin-top: 24px; }
+  .certificate { width: calc(100vw - 36px); border-width: 5px; box-shadow: 7px 7px 0 var(--ink), inset 0 0 0 4px var(--cream), inset 0 0 0 6px var(--ink); }
+  .certificate header { font-size: 4.8cqw; margin-top: 5.4cqw; } .remark { font-size: 8.4cqw; margin-top: 3cqw; }
+  .certificate dl { display: grid; align-content: start; gap: 1cqw; min-height: 21cqw; padding-right: 27cqw; margin-bottom: 4cqw; } .certificate dl div { display: flex; gap: 2cqw; align-items: baseline; }
+  .certificate dt { font-size: 4.5cqw; white-space: nowrap; } .certificate dd { font-size: calc(4.7cqw * var(--fit, 1)); } .certificate .seal { font-size: 11.5cqw; right: 3.4cqw; bottom: 5cqw; }
+  .certificate.filing { width: 50vw; } .desk .certificate { width: min(calc(100vw - 36px), 52dvh); }
   .foot { flex-direction: column; padding: 18px 20px calc(20px + env(safe-area-inset-bottom)); font-size: 20px; text-align: center; } .foot .press { font-size: 30px; }
 }
 @media (prefers-reduced-motion: reduce) {

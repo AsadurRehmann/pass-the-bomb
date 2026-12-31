@@ -2,11 +2,14 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { boot, burst, CREAM, glove, hose, INK, MUSTARD, RED } from './art.ts';
 import { boom } from './sound.ts';
+import { Certificate, deathOf } from './Certificate.tsx';
 import type { Seen } from './net.ts';
 import { aliveCount, Art, Bomb, Fit, shake, useSize } from './parts.tsx';
 
 // loud: with a big screen, only it and the player who blew up make the noise.
-export function Explosion({ name, verb, note, loud = false }: { name: string; verb: string; note: ReactNode; loud?: boolean }) {
+// state: with it, the victim's certificate is shown instead of name and verb.
+export function Explosion({ name, verb, note, loud = false, state }: { name: string; verb: string; note: ReactNode; loud?: boolean; state?: Seen }) {
+  const death = state && deathOf(state, state.victimId);
   const { W, H, tall, m } = useSize();
   const screen = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -49,10 +52,10 @@ export function Explosion({ name, verb, note, loud = false }: { name: string; ve
   return (
     <main className="explosion" ref={screen}>
       <Art svg={svg} className="fill" />
-      <div className="who" role="status">
+      {death ? <Certificate state={state} death={death} className="arriving" /> : <div className="who" role="status">
         <div><Fit className="shout cut" max={H * (tall ? 0.3 : 0.5)}>{name}</Fit></div>
         <div className="stamping"><Fit as="p" className="shout stamp" max={H * (tall ? 0.075 : 0.14)}>{verb}</Fit></div>
-      </div>
+      </div>}
       <div className="sign"><b className="shout">0</b><span>seconds since the last accident. {note}</span></div>
     </main>
   );

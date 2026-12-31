@@ -183,12 +183,21 @@ export function createService(outside: Outside) {
       const result = await updateAndTell(seat.roomId, room => (game.isHost(room, connId) ? rule(room) : { ok: false, code: 'ignored' }));
       if (!result.ok) await fail(connId, result.code);
     }
+    if (message.type === 'shown' || message.type === 'solved') await onProgress(connId, seat, message);
     if (message.type === 'pass' && seat.playerId !== null) {
       const { playerId } = seat;
       const result = await updateAndTell(seat.roomId, room =>
         room.players.some(p => p.id === playerId && p.connId === connId) ? game.pass(room, playerId, message, world()) : { ok: false, code: 'ignored' });
       if (!result.ok) await sendState(connId, seat.roomId); // lost a race: show them what is true now
     }
+  }
+
+  // Changes nothing that anyone can see, so nobody is told.
+  async function onProgress(connId: string, { roomId, playerId }: Seat, message: Extract<ClientMessage, { type: 'shown' | 'solved' }>) {
+    await update(roomId, room => {
+      if (playerId === null || !room.players.some(p => p.id === playerId && p.connId === connId)) return { ok: false, code: 'ignored' };
+      return message.type === 'shown' ? game.shown(room, playerId, message, world()) : game.solved(room, playerId, message);
+    });
   }
 
   async function onDisconnect(connId: string) {
@@ -219,6 +228,8 @@ export function parse(raw: string): ClientMessage | null {
     case 'host': return text('name') ? { type: 'host', name: m.name as string } : text('roomId', 'secret') ? { type: 'host', roomId: m.roomId as string, secret: m.secret as string } : { type: 'host' };
     case 'join': return text('roomId', 'name') ? { type: 'join', roomId: (m.roomId as string).toUpperCase(), name: m.name as string } : null;
     case 'rejoin': return text('roomId', 'playerId', 'secret') ? { type: 'rejoin', roomId: m.roomId as string, playerId: m.playerId as string, secret: m.secret as string } : null;
+    case 'shown':
+    case 'solved': return text('roundId') && Number.isInteger(m.passSeq) ? { type: m.type, roundId: m.roundId as string, passSeq: m.passSeq as number } : null;
     case 'pass': return text('roundId', 'targetId') && Number.isInteger(m.passSeq) ? { type: 'pass', roundId: m.roundId as string, passSeq: m.passSeq as number, targetId: m.targetId as string } : null;
     default: return null;
   }

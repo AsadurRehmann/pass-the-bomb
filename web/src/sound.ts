@@ -75,10 +75,10 @@ export function boom() {
   for (const [i, wait] of [0.45, 0.62, 0.86, 1.2].entries()) tone(at + wait, 0.09, 'triangle', 1500 - i * 260, 500, 0.12); // bits landing
 }
 
-// The ticking gets faster with the bomb's mood, so with time since the round
-// started and never with time left. It stays level from the last mood on.
+// The ticking gets faster with the bomb's mood and then with the danger, so with
+// time since the round started and never with time left.
 const TICK_MS = [720, 600, 490, 390, 310] as const;
-export function useTicking(on: boolean, mood: Mood) {
+export function useTicking(on: boolean, mood: Mood, danger: number) {
   const last = useRef({ at: 0, tock: false });
   useEffect(() => {
     if (!on) return;
@@ -89,9 +89,9 @@ export function useTicking(on: boolean, mood: Mood) {
         last.current = { at: performance.now(), tock: !last.current.tock };
         tick(last.current.tock);
         wait();
-      }, Math.max(0, last.current.at + TICK_MS[mood] - performance.now()));
+      }, Math.max(0, last.current.at + TICK_MS[mood] - danger * 20 - performance.now()));
     };
     wait();
     return () => clearTimeout(timer);
-  }, [on, mood]);
+  }, [on, mood, danger]);
 }

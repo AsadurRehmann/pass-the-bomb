@@ -4,8 +4,9 @@ import type { ErrorCode } from '../../shared/messages.ts';
 import { boot } from './art.ts';
 import { AfterBlast, Explosion, rays, whyStopped, Winner } from './endings.tsx';
 import { Lobby } from './Lobby.tsx';
+import { Certificate, deathOf } from './Certificate.tsx';
 import { useGame, type Seen } from './net.ts';
-import { aliveCount, Art, Bomb, Fit, letters, nameOf, Reconnecting, reducedMotion, shake, useMood, useSize } from './parts.tsx';
+import { aliveCount, Art, Bomb, Fit, letters, nameOf, Reconnecting, reducedMotion, shake, useDanger, useMood, useSize } from './parts.tsx';
 import { useSoundOn, useTicking } from './sound.ts';
 import { TASKS } from './tasks/index.ts';
 
@@ -58,12 +59,14 @@ function Playing({ state, me, send }: { state: Seen; me: string } & Pick<ReturnT
       return <Waiting mood={0} title="You are on shift" name={my.name} note={`${state.players.filter(p => p.connected).length} clocked in. Waiting for ${nameOf(state, state.hostId) || 'the host'} to start.`} />;
     case 'live':
       if (state.holderId === me) {
-        return <Holding key={`${state.roundId}/${state.passSeq}`} state={state} me={me} onPass={targetId => send({ type: 'pass', roundId: state.roundId!, passSeq: state.passSeq, targetId })} />;
+        const hold = { roundId: state.roundId!, passSeq: state.passSeq }, onShown = () => send({ type: 'shown', ...hold });
+        if (state.stuck) return <Stuck key={`${state.roundId}/${state.passSeq}`} state={state} onShown={onShown} />;
+        return <Holding key={`${state.roundId}/${state.passSeq}`} state={state} me={me} onShown={onShown} onSolved={() => send({ type: 'solved', ...hold })} onPass={targetId => send({ type: 'pass', ...hold, targetId })} />;
       }
       return my.alive ? <LiveWaiting state={state} me={me} /> : <Out state={state} me={me} />;
     case 'exploded':
-      if (state.victimId === me) return <Explosion key={state.roundId} loud name="You're" verb="out" note="That was you." />;
-      return <Explosion key={state.roundId} loud={loud} name={nameOf(state, state.victimId)} verb="is out" note={<>{my.alive && 'You still have your hands. '}<AfterBlast state={state} /></>} />;
+      if (state.victimId === me) return <Explosion key={state.roundId} state={state} loud name="You're" verb="out" note="That was you." />;
+      return <Explosion key={state.roundId} state={loud ? state : undefined} loud={loud} name={nameOf(state, state.victimId)} verb="is out" note={<>{my.alive && 'You still have your hands. '}<AfterBlast state={state} /></>} />;
     case 'over': {
       const won = state.winnerId === me, host = nameOf(state, state.hostId);
       const next = hosting ? <button className="press" onClick={() => send({ type: 'again' })}>Play again</button> : host && <p>{host} can start another game.</p>;
@@ -127,14 +130,14 @@ function Join({ room, name: lastName, error, onJoin }: { room: string; name: str
 }
 
 // arrival changes with every throw, which drops the bomb in again.
-function Waiting({ mood, title, name, note, arrival }: { mood: 0 | 1 | 2 | 3 | 4; title: string; name: string; note: string; arrival?: string }) {
+function Waiting({ mood, danger = 0, title, name, note, arrival }: { mood: 0 | 1 | 2 | 3 | 4; danger?: number; title: string; name: string; note: string; arrival?: string }) {
   const { W, H } = useSize();
   const soundOn = useSoundOn();
   return (
     <main className="waiting">
       <Art svg={useMemo(() => rays(W, H), [W, H])} className="fill" />
-      <Bomb key={arrival} mood={mood} className={arrival ? 'hero thrown-in' : 'hero'} />
-      <div className="plate" role="status">
+      <Bomb key={arrival} mood={mood} danger={danger} className={arrival ? 'hero thrown-in' : 'hero'} />
+      <div className={danger < 3 ? 'plate' : 'plate hot'} role="status">
         <p>{title}</p>
         <div><Fit className="shout" max={H * 0.13}>{name}</Fit></div>
         <p>{note}{!soundOn && ' Tap anywhere for sound.'}</p>
@@ -145,6 +148,7 @@ function Waiting({ mood, title, name, note, arrival }: { mood: 0 | 1 | 2 | 3 | 4
 
 // How the bomb got to whoever has it. Reads on into their name.
 function howItGotThere(state: Seen, me: string) {
+  if (state.stuck) return 'No more throws. It is stuck to';
   const from = state.players.find(p => p.id === state.fromId);
   if (!from || state.move === 'start') return 'The bomb starts with';
   const who = from.id === me ? 'You' : from.name;
@@ -154,16 +158,16 @@ function howItGotThere(state: Seen, me: string) {
 
 function LiveWaiting({ state, me }: { state: Seen; me: string }) {
   const note = state.fromId === me && state.move === 'pass' ? 'Not your problem any more.' : 'Look busy. It could be you next.';
-  return <Waiting mood={useMood(state)} title={howItGotThere(state, me)} name={nameOf(state, state.holderId)} note={`${aliveCount(state)} left. ${note}`} arrival={`${state.roundId}/${state.passSeq}`} />;
+  return <Waiting mood={useMood(state)} danger={useDanger(state)} title={howItGotThere(state, me)} name={nameOf(state, state.holderId)} note={`${aliveCount(state)} left. ${note}`} arrival={`${state.roundId}/${state.passSeq}`} />;
 }
 
 const BOOTS = `<svg viewBox="-110 -120 220 160" overflow="visible"><path d="M-46 -50q-22 -20 0 -36t0 -30M44 -50q20 -18 0 -34" fill="none" stroke="#f3e6c8" stroke-width="8" stroke-linecap="round"/>${boot(-46, 0, 0, -1)}${boot(46, 0)}</svg>`;
 function Out({ state, me }: { state: Seen; me: string }) {
   const { H } = useSize();
+  const death = deathOf(state, me);
   return (
     <main className="out">
-      <h1 className="shout">You're out</h1>
-      <Art svg={BOOTS} className="boots" />
+      {death ? <div className="desk"><Certificate state={state} death={death} /></div> : <><h1 className="shout">You're out</h1><Art svg={BOOTS} className="boots" /></>}
       <div className="plate" role="status">
         <p>{howItGotThere(state, me)}</p>
         <div><Fit className="shout" max={H * 0.1}>{nameOf(state, state.holderId)}</Fit></div>
@@ -173,11 +177,40 @@ function Out({ state, me }: { state: Seen; me: string }) {
   );
 }
 
+// Tells the server once this screen has really been drawn, because the holder's
+// time counts from then. A phone with its screen off draws nothing, so says nothing.
+function useShown(onShown: () => void) {
+  useEffect(() => {
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(onShown); });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+}
+
+// The bomb has been thrown too often since its fuse ended. Nothing left to do.
+function Stuck({ state, onShown }: { state: Seen; onShown: () => void }) {
+  const mood = useMood(state), danger = useDanger(state);
+  const screen = useRef<HTMLElement>(null);
+  useTicking(true, mood, danger);
+  useShown(onShown);
+  useEffect(() => {
+    navigator.vibrate?.([80, 60, 80, 60, 300]);
+    shake(screen.current, 12, 320);
+  }, []);
+  return (
+    <main className="holding stuck" ref={screen}>
+      <div className="head"><h1 className="shout cut"><span>It's stuck</span><span>to you</span></h1><p>{state.fromId ? `Thanks to ${nameOf(state, state.fromId)}` : ''}</p></div>
+      <Bomb mood={mood} danger={danger} className="holder" />
+      <div className="task" role="status"><p className="shout">No more throws<small>It was thrown once too often. Brace yourself.</small></p></div>
+    </main>
+  );
+}
+
 // First the task, then the choice. The server only hears about the pass. Any
 // slip shakes the screen and restarts the task while the fuse keeps burning.
-function Holding({ state, me, onPass }: { state: Seen; me: string; onPass: (targetId: string) => void }) {
-  const mood = useMood(state);
-  useTicking(true, mood);
+function Holding({ state, me, onShown, onSolved, onPass }: { state: Seen; me: string; onShown: () => void; onSolved: () => void; onPass: (targetId: string) => void }) {
+  const mood = useMood(state), danger = useDanger(state);
+  useTicking(true, mood, danger);
+  useShown(onShown);
   const [done, setDone] = useState(false);
   const [slips, setSlips] = useState(0);
   const screen = useRef<HTMLElement>(null);
@@ -190,7 +223,7 @@ function Holding({ state, me, onPass }: { state: Seen; me: string; onPass: (targ
     shake(screen.current, 12, 320);
   }, []);
 
-  const onDone = useCallback(() => setDone(true), []);
+  const onDone = useCallback(() => { setDone(true); onSolved(); }, []);
   const onWrong = useCallback(() => {
     setSlips(n => n + 1);
     navigator.vibrate?.(150);
@@ -201,33 +234,36 @@ function Holding({ state, me, onPass }: { state: Seen; me: string; onPass: (targ
     );
   }, []);
 
-  if (done) return <Choose state={state} me={me} mood={mood} onPass={onPass} />;
+  if (done) return <Choose state={state} me={me} mood={mood} danger={danger} onPass={onPass} />;
   return (
     <main className={`holding ${task.kind}`} ref={screen}>
       <div className="head">
         <h1 className="shout cut"><span>You have</span><span>the bomb</span></h1>
         <p>{from ? `${state.move === 'pass' ? 'Thrown by' : 'Dropped by'} ${from}` : 'It starts with you'}</p>
       </div>
-      <Bomb mood={mood} className="holder" />
+      <Bomb mood={mood} danger={danger} className="holder" />
       <Task key={slips} seed={task.seed + slips * 7919} onDone={onDone} onWrong={onWrong} />
     </main>
   );
 }
 
-function Choose({ state, me, mood, onPass }: { state: Seen; me: string; mood: 0 | 1 | 2 | 3 | 4; onPass: (id: string) => void }) {
+function Choose({ state, me, mood, danger, onPass }: { state: Seen; me: string; mood: 0 | 1 | 2 | 3 | 4; danger: number; onPass: (id: string) => void }) {
   const [thrownAt, setThrownAt] = useState<string | null>(null);
+  // The tap that caught the runaway button ends on this screen, on top of some
+  // name. Only a press that also began here may choose. Keyboards have detail 0.
+  const pressed = useRef(false);
   // Any answer from the server that leaves us holding means: choose again.
   useEffect(() => setThrownAt(null), [state.receivedAt]);
   const others = state.players.filter(p => p.alive && p.id !== me);
   const anyone = others.some(p => p.connected);
   const columns = others.length > 16 ? 3 : others.length > 5 ? 2 : 1;
   return (
-    <main className={columns === 3 ? 'choose many' : 'choose'}>
-      <header><h1 className="shout cut"><span>Pick your</span> <span>victim</span></h1><Bomb mood={mood} className="hero" /></header>
+    <main className={columns === 3 ? 'choose many' : 'choose'} onPointerDown={() => { pressed.current = true; }}>
+      <header><h1 className="shout cut"><span>Pick your</span> <span>victim</span></h1><Bomb mood={mood} danger={danger} className="hero" /></header>
       {!anyone && <p className="error" role="status">Nobody else is here. Hold on.</p>}
       <div className="victims" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
         {others.map(p => (
-          <button key={p.id} disabled={!p.connected || thrownAt !== null} className={thrownAt === p.id ? 'thrown' : ''} style={{ '--letters': Math.max(6, letters(p.name)), '--columns': columns } as React.CSSProperties} onClick={() => { setThrownAt(p.id); onPass(p.id); }}>{p.name}</button>
+          <button key={p.id} disabled={!p.connected || thrownAt !== null} className={thrownAt === p.id ? 'thrown' : ''} style={{ '--letters': Math.max(6, letters(p.name)), '--columns': columns } as React.CSSProperties} onClick={e => { if (!pressed.current && e.detail !== 0) return; setThrownAt(p.id); onPass(p.id); }}>{p.name}</button>
         ))}
       </div>
     </main>

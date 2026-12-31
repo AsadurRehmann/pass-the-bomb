@@ -1,6 +1,6 @@
 // Small pieces shared by the projector and the phones.
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { MOOD_STARTS_MS } from '../../shared/constants.ts';
+import { DANGER_STARTS_MS, MOOD_STARTS_MS } from '../../shared/constants.ts';
 import { bomb, type Mood, type Pose } from './art.ts';
 import type { Seen } from './net.ts';
 
@@ -10,26 +10,31 @@ export const Art = memo(({ svg, className }: { svg: string; className?: string }
 ));
 
 const MOOD_POSES: Pose[] = ['stand', 'stand', 'wring', 'panic', 'scream'];
-export const Bomb = memo(({ mood, pose, className = '' }: { mood: Mood; pose?: Pose; className?: string }) => {
+export const Bomb = memo(({ mood, danger = 0, pose, className = '' }: { mood: Mood; danger?: number; pose?: Pose; className?: string }) => {
   const [svg, setSvg] = useState('');
   useLayoutEffect(() => setSvg(bomb(mood, pose ?? MOOD_POSES[mood]!)), [mood, pose]);
-  return <Art svg={svg} className={`${className} mood-${mood}`} />;
+  return <Art svg={svg} className={`${className} mood-${mood} danger-${danger}`} />;
 });
 
 // The bomb's mood follows time since the round started, which everyone can
 // see. Nobody but the server knows how much time is left.
-export function useMood(state: Seen): Mood {
+export const useMood = (state: Seen) => useStep(state, MOOD_STARTS_MS) as Mood;
+
+// 0 to 6. Swells the bomb, hurries the ticking and colours the plate.
+export const useDanger = (state: Seen) => useStep(state, DANGER_STARTS_MS);
+
+function useStep(state: Seen, starts: readonly number[]) {
   const at = () => {
     const elapsed = state.elapsedMs + performance.now() - state.receivedAt;
-    return Math.max(0, MOOD_STARTS_MS.findLastIndex(t => elapsed >= t)) as Mood;
+    return Math.max(0, starts.findLastIndex(t => elapsed >= t));
   };
-  const [mood, setMood] = useState(at);
+  const [step, setStep] = useState(at);
   useEffect(() => {
-    setMood(at());
-    const timer = setInterval(() => setMood(at()), 200);
+    setStep(at());
+    const timer = setInterval(() => setStep(at()), 200);
     return () => clearInterval(timer);
   }, [state.roundId, state.receivedAt]);
-  return mood;
+  return step;
 }
 
 export function useSize() {

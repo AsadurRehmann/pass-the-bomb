@@ -1,7 +1,8 @@
 // The rules of the game. Pure functions only: no sockets, timers, storage or
 // AWS. Each one takes a room and returns the next room, or says why not.
-import type { ErrorCode, Phase, Snapshot, TaskKind } from '../shared/messages.ts';
-import { EXPLOSION_PAUSE_MS, FUSE_MAX_S, FUSE_MIN_S, HOST_GRACE_MS, HOLD_LIMIT_MS, MAX_PLAYERS, MAX_TIMERS, NAME_MAX, SCREEN_GRACE_MS } from '../shared/constants.ts';
+import { LINES, type Cause } from '../shared/certificates.ts';
+import type { Death, ErrorCode, Phase, Snapshot, TaskKind } from '../shared/messages.ts';
+import { EXPLOSION_PAUSE_MS, FUSE_MAX_S, FUSE_MIN_S, HOST_GRACE_MS, MAX_PLAYERS, MAX_TIMERS, MIN_WINDOW_MS, NAME_MAX, OVERTIME_THROWS, SCREEN_GRACE_MS, SHOW_LIMIT_MS, THROW_GRACE_MS, WINDOW_MS } from '../shared/constants.ts';
 
 export type Player = { id: string; name: string; secret: string; connId: string | null; alive: boolean };
 
@@ -27,9 +28,17 @@ export type Room = {
   task: Snapshot['task'];
   roundStartedAt: number;
   holdStartedAt: number;
+  holdDueAt: number; // when the bomb moves on by itself, or in overtime explodes
+  // The holder's fair chance. Secret, like the fuse.
+  windowMs: number; // how long this holder is guaranteed
+  shownAt: number | null; // when their phone said the task had appeared
+  solved: boolean; // their phone said the task was done. Only for the certificate.
+  overtime: number | null; // catches since the fuse ended, null while it burns
+  blastAt: number; // in overtime: when the bomb explodes unless it is thrown
   dueAt: number; // when the fuse, or the pause after an explosion, ends. Secret.
   victimId: string | null;
   goneIds: string[];
+  deaths: Death[];
   winnerId: string | null;
   stopped: Snapshot['stopped'];
   timers: number; // sent in this game, for the hard stop
@@ -40,17 +49,27 @@ export type Room = {
 export type Timer = { roomId: string; roundId: string; delayMs: number } & (
   | { type: 'fuse' }
   | { type: 'hold'; passSeq: number }
+  | { type: 'blast'; passSeq: number }
   | { type: 'next' }
   | { type: 'host'; goneAt: number }
   | { type: 'screen'; goneAt: number }
 );
 
-export type Settings = { fuseMinS: number; fuseMaxS: number; holdLimitMs: number; explosionPauseMs: number };
+export type Settings = {
+  fuseMinS: number; fuseMaxS: number; explosionPauseMs: number;
+  windowMs: Record<TaskKind, number>; minWindowMs: number; overtimeThrows: number; showLimitMs: number; throwGraceMs: number;
+  timerStepMs: number; // timers only come in multiples of this: SQS does whole seconds
+};
 export const SETTINGS: Settings = {
   fuseMinS: FUSE_MIN_S,
   fuseMaxS: FUSE_MAX_S,
-  holdLimitMs: HOLD_LIMIT_MS,
   explosionPauseMs: EXPLOSION_PAUSE_MS,
+  windowMs: WINDOW_MS,
+  minWindowMs: MIN_WINDOW_MS,
+  overtimeThrows: OVERTIME_THROWS,
+  showLimitMs: SHOW_LIMIT_MS,
+  throwGraceMs: THROW_GRACE_MS,
+  timerStepMs: 1000,
 };
 
 // The outside world, passed in so tests can control it.
@@ -89,7 +108,7 @@ export function createRoom(id: string, hostConnId: string | null, world: World):
   return {
     id, version: 1, hostSecret: world.newId(), hostConnId, hostGoneAt: null, creatorId: null, creatorGoneAt: null, standInId: null, phase: 'lobby', players: [],
     roundId: null, passSeq: 0, passes: 0, holderId: null, move: 'start', fromId: null, task: null,
-    roundStartedAt: 0, holdStartedAt: 0, dueAt: 0, victimId: null, goneIds: [], winnerId: null, stopped: null, timers: 0,
+    roundStartedAt: 0, holdStartedAt: 0, holdDueAt: 0, windowMs: 0, shownAt: null, solved: false, overtime: null, blastAt: 0, dueAt: 0, victimId: null, goneIds: [], deaths: [], winnerId: null, stopped: null, timers: 0,
   };
 }
 
@@ -126,7 +145,7 @@ export function again(room: Room): Result {
   return change(room, next => {
     next.players = next.players.filter(p => p.connId !== null || p.id === next.creatorId);
     for (const p of next.players) p.alive = true;
-    Object.assign(next, { phase: 'lobby', roundId: null, passSeq: 0, passes: 0, holderId: null, move: 'start', fromId: null, task: null, victimId: null, goneIds: [], winnerId: null, stopped: null, timers: 0 } satisfies Partial<Room>);
+    Object.assign(next, { phase: 'lobby', roundId: null, passSeq: 0, passes: 0, holderId: null, move: 'start', fromId: null, task: null, victimId: null, goneIds: [], deaths: [], winnerId: null, stopped: null, timers: 0 } satisfies Partial<Room>);
   });
 }
 
@@ -157,8 +176,8 @@ export function rejoin(room: Room, connId: string, playerId: string, secret: str
     if (needsHost(next, world.now)) next.standInId = nextStandIn(next);
     // The bomb may have been stuck because nobody else was here to take it.
     const holder = find(next, next.holderId);
-    const overdue = world.now - next.holdStartedAt >= world.settings.holdLimitMs;
-    if (next.phase === 'live' && holder && holder.id !== playerId && (!isHere(holder) || overdue)) return forceMove(next, world);
+    const overdue = next.overtime === null && world.now >= next.holdDueAt;
+    if (next.phase === 'live' && holder && holder.id !== playerId && !isStuck(next, world) && (!isHere(holder) || overdue)) return forceMove(next, world);
   });
 }
 
@@ -182,12 +201,37 @@ export function pass(room: Room, senderId: string, intent: PassIntent, world: Wo
     room.holderId === senderId &&
     room.roundId === intent.roundId &&
     room.passSeq === intent.passSeq &&
+    !isStuck(room, world) &&
     target !== undefined && isHere(target) && target.id !== senderId;
   if (!allowed) return IGNORED;
   return change(room, next => {
     next.passes++;
     return giveBomb(next, target.id, 'pass', world);
   });
+}
+
+// The holder's phone says their task is on the screen, so their time starts now.
+// It can only bring the end closer, never past the limit for a silent phone.
+export function shown(room: Room, senderId: string, intent: Omit<PassIntent, 'targetId'>, world: World): Result {
+  const allowed =
+    room.phase === 'live' &&
+    room.holderId === senderId &&
+    room.roundId === intent.roundId &&
+    room.passSeq === intent.passSeq &&
+    room.shownAt === null &&
+    world.now < room.holdStartedAt + world.settings.showLimitMs;
+  if (!allowed) return IGNORED;
+  return change(room, next => {
+    next.shownAt = world.now;
+    if (next.overtime !== null) return [blastTimer(next, world)];
+  });
+}
+
+// The holder's phone says the task is done and they are choosing. Trusted no more
+// than it needs to be: it only changes what their certificate says.
+export function solved(room: Room, senderId: string, intent: Omit<PassIntent, 'targetId'>): Result {
+  const allowed = room.phase === 'live' && room.holderId === senderId && room.roundId === intent.roundId && room.passSeq === intent.passSeq && room.task !== null && !room.solved;
+  return allowed ? change(room, next => { next.solved = true; }) : IGNORED;
 }
 
 // connId is whichever connection closed. If the player already came back on a
@@ -211,7 +255,8 @@ export function disconnect(room: Room, connId: string, world: World): Result {
       timers.push({ type: 'host', roomId: next.id, roundId: next.roundId ?? '', goneAt: world.now, delayMs: HOST_GRACE_MS });
     }
     if (player.id === next.standInId) next.standInId = nextStandIn(next);
-    if (next.phase === 'live' && next.holderId === player.id) timers.push(...forceMove(next, world));
+    // Leaving does not get rid of a bomb that is stuck to you.
+    if (next.phase === 'live' && next.holderId === player.id && !isStuck(next, world)) timers.push(...forceMove(next, world));
     return timers;
   });
 }
@@ -225,9 +270,12 @@ export function timerFired(room: Room, timer: Timer, world: World): Result {
   if (room.roundId !== timer.roundId) return IGNORED;
   switch (timer.type) {
     case 'fuse':
-      return room.phase === 'live' ? change(room, next => explode(next, world)) : IGNORED;
+      return room.phase === 'live' && room.overtime === null ? change(room, next => fuseEnds(next, world)) : IGNORED;
+    case 'blast':
+      return room.phase === 'live' && room.overtime !== null && room.passSeq === timer.passSeq && isTimeUp(room, world) ? change(room, next => explode(next, world)) : IGNORED;
     case 'hold': {
       const current = room.phase === 'live' && room.passSeq === timer.passSeq;
+      if (current && room.overtime !== null) return isTimeUp(room, world) ? change(room, next => explode(next, world)) : IGNORED;
       if (!current || candidates(room).length === 0) return IGNORED;
       return change(room, next => forceMove(next, world));
     }
@@ -244,13 +292,40 @@ const LATE_MS = 1000; // timers that work are never more than a few tenths late
 export function catchUp(room: Room, world: World): Result {
   // Not null, and not missing as in a room saved by an older version.
   if (isPlaying(room) && room.hostGoneAt != null && world.now >= room.hostGoneAt + SCREEN_GRACE_MS + LATE_MS) return stopWithoutScreen(room);
-  if (isPlaying(room) && world.now >= room.dueAt + LATE_MS) return change(room, next => (next.phase === 'live' ? explode(next, world) : startRound(next, world)));
-  const stalled = room.phase === 'live' && world.now >= room.holdStartedAt + world.settings.holdLimitMs + LATE_MS;
+  if (room.phase === 'exploded' && world.now >= room.dueAt + LATE_MS) return change(room, next => startRound(next, world));
+  if (room.phase === 'live') {
+    if (room.overtime !== null && world.now >= room.blastAt + LATE_MS) return change(room, next => explode(next, world));
+    if (room.overtime === null && world.now >= room.dueAt + LATE_MS) return change(room, next => fuseEnds(next, world));
+  }
+  const stalled = room.phase === 'live' && room.overtime === null && world.now >= room.holdDueAt + LATE_MS;
   if (stalled && candidates(room).length > 0) return change(room, next => forceMove(next, world));
   return needsHost(room, world.now - LATE_MS) ? change(room, next => { next.standInId = nextStandIn(next); }) : IGNORED;
 }
 
 const candidates = (room: Room) => room.players.filter(p => isHere(p) && p.id !== room.holderId);
+
+// How long this holder is safe for: their window, from when the task appeared.
+// A phone that has said nothing yet gets the longest wait allowed.
+const windowEnd = (room: Room, { settings }: World) => (room.shownAt ?? room.holdStartedAt + settings.showLimitMs) + room.windowMs + settings.throwGraceMs;
+const isTimeUp = (room: Room, world: World) => world.now >= windowEnd(room, world) - 50; // two servers' clocks differ a little
+const isStuck = (room: Room, { settings }: World) => room.overtime !== null && room.overtime >= settings.overtimeThrows;
+const wholeSteps = (ms: number, { settings }: World) => Math.ceil(Math.max(0, ms) / settings.timerStepMs) * settings.timerStepMs;
+
+function blastTimer(room: Room, world: World): Timer {
+  const delayMs = wholeSteps(windowEnd(room, world) - world.now, world);
+  room.blastAt = world.now + delayMs;
+  return { type: 'blast', roomId: room.id, roundId: room.roundId!, passSeq: room.passSeq, delayMs };
+}
+
+// The fuse has burnt down. A holder who has had their fair chance is out now.
+// Otherwise the bomb waits for their window to end, and overtime begins.
+function fuseEnds(room: Room, world: World): Timer[] {
+  if (isTimeUp(room, world) || !isHere(find(room, room.holderId)!)) return explode(room, world);
+  room.overtime = 0;
+  if (room.shownAt !== null) return [blastTimer(room, world)];
+  room.blastAt = room.holdDueAt; // the hold timer ends it, if the phone stays silent
+  return [];
+}
 
 function giveBomb(room: Room, toId: string, move: Room['move'], world: World): Timer[] {
   room.fromId = room.holderId;
@@ -258,8 +333,22 @@ function giveBomb(room: Room, toId: string, move: Room['move'], world: World): T
   room.move = move;
   room.passSeq++;
   room.holdStartedAt = world.now;
-  room.task = { kind: pick(TASKS, world)!, seed: 1 + Math.floor(world.random() * 1e6) };
-  return [{ type: 'hold', roomId: room.id, roundId: room.roundId!, passSeq: room.passSeq, delayMs: world.settings.holdLimitMs }];
+  room.shownAt = null;
+  room.solved = false;
+  const { windowMs, minWindowMs, overtimeThrows, showLimitMs, throwGraceMs } = world.settings;
+  const task = { kind: pick(TASKS, world)!, seed: 1 + Math.floor(world.random() * 1e6) };
+  room.task = task;
+  room.windowMs = windowMs[task.kind];
+  // Every catch after the fuse has ended gets less time, thrown or forced, and
+  // the last one cannot throw at all. So overtime always ends.
+  if (room.overtime !== null) {
+    room.overtime++;
+    room.windowMs -= Math.round(((room.windowMs - minWindowMs) * Math.min(room.overtime, overtimeThrows)) / overtimeThrows);
+    if (isStuck(room, world)) room.task = null;
+  }
+  const delayMs = wholeSteps(showLimitMs + room.windowMs + throwGraceMs, world);
+  room.holdDueAt = room.blastAt = world.now + delayMs;
+  return [{ type: 'hold', roomId: room.id, roundId: room.roundId!, passSeq: room.passSeq, delayMs }];
 }
 
 function forceMove(room: Room, world: World): Timer[] {
@@ -271,6 +360,7 @@ function startRound(room: Room, world: World): Timer[] {
   room.victimId = null;
   room.goneIds = [];
   room.holderId = null;
+  room.overtime = null;
   const alive = room.players.filter(p => p.alive);
   if (alive.length === 1) return finish(room, alive[0]!.id);
   const first = pick(room.players.filter(isHere), world);
@@ -289,6 +379,28 @@ function startRound(room: Room, world: World): Timer[] {
   ];
 }
 
+// Write the certificate: how it ended, and a line this game has not used yet.
+function certify(room: Room, player: Player, world: World) {
+  room.deaths ??= []; // missing in a room saved by an older version
+  const held = player.id === room.holderId, here = player.connId !== null;
+  const task = held ? room.task?.kind ?? null : null;
+  const doing: Cause = room.solved ? 'choosing' : task ?? 'overtime';
+  const cause = here ? doing : 'left';
+  const death: Death = {
+    playerId: player.id, cause, task, move: room.move, line: null,
+    heldMs: held ? Math.max(0, world.now - (room.shownAt ?? room.holdStartedAt)) : null,
+    fromId: held && room.move !== 'start' ? room.fromId : null,
+  };
+  const used = new Set(room.deaths.map(d => d.line));
+  const fits = (line: string) => !used.has(line) && (held || !line.includes('{time}')) && ((death.fromId && room.move === 'pass') || !line.includes('{from}'));
+  // Most rounds end in overtime, so those lines share with what they were doing.
+  const exact = [...LINES[cause], ...(here && cause !== 'overtime' && room.overtime !== null ? LINES.overtime : [])].filter(fits);
+  const general = LINES.any.filter(fits);
+  const [first, second] = world.random() < 0.25 ? [general, exact] : [exact, general];
+  death.line = pick(first.length > 0 ? first : second, world) ?? null;
+  room.deaths.push(death);
+}
+
 // The holder is out, and so is anyone still disconnected. The one exception:
 // if the holder is the only player still here, everyone else has left, so the
 // holder wins. Otherwise the last two could win by switching off their phone.
@@ -298,6 +410,9 @@ function explode(room: Room, world: World): Timer[] {
   const survivors = candidates(room);
   for (const p of gone) p.alive = false;
   room.goneIds = gone.map(p => p.id);
+  for (const p of gone) certify(room, p, world);
+  // The victim comes last, so the newest certificate is the one on the projector.
+  if (survivors.length > 0 || !isHere(holder)) certify(room, holder, world);
   room.task = null;
 
   if (survivors.length === 0) {
@@ -337,9 +452,11 @@ export function toSnapshot(room: Room, now: number): Snapshot {
     move: room.move,
     fromId: room.fromId,
     task: room.task,
+    stuck: room.phase === 'live' && room.overtime !== null && room.task === null,
     elapsedMs: room.phase === 'live' ? Math.max(0, now - room.roundStartedAt) : 0,
     victimId: room.victimId,
     goneIds: room.goneIds,
+    deaths: room.deaths ?? [],
     winnerId: room.winnerId,
     stopped: room.stopped ?? null,
     bigScreen: room.creatorId == null,

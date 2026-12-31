@@ -8,7 +8,7 @@ Items marked **(default)** were chosen while writing this file, not specified by
 
 ## Scope
 
-Version 1 is only what is described here, including the sound and the host stats panel the owner asked for later. No accounts, no chat, no extra features: no leaderboards, power-ups, avatars, settings pages, analytics or extra tasks. If something seems missing, ask before adding it.
+Version 1 is only what is described here, including the sound, the host stats panel and the death certificates the owner asked for later. No accounts, no chat, no extra features: no leaderboards, power-ups, avatars, settings pages, analytics or extra tasks. If something seems missing, ask before adding it.
 
 ## Game rules
 
@@ -16,9 +16,9 @@ Version 1 is only what is described here, including the sound and the host stats
 2. Players join with a nickname. Joining closes when the host starts the game.
 3. Each round, a random living player gets the bomb and a fuse of random length is set.
 4. The holder does one random task (3 to 5 seconds), then picks a living, connected player. Passing does **not** reset the fuse.
-5. When the fuse fires, the current holder is out, even mid-task or while choosing.
+5. When the fuse ends, the holder is out, but never before their fair chance is over (see "A fair chance").
 6. After a short pause for the explosion, the next round starts. The last living player wins.
-7. If the holder disconnects or holds too long, the bomb moves to a random living, connected player.
+7. If the holder disconnects or holds too long, the bomb moves to a random living, connected player. In overtime, holding too long explodes it instead.
 8. Eliminated players spectate on their own screens.
 9. If the big screen is gone for 60 seconds during a game, the game stops with no winner. A refresh or a short drop changes nothing. When a player hosts, someone stands in for them instead, and the game goes on.
 10. When a player hosts, they can press "Play again" after a win: same room, everyone still connected.
@@ -27,8 +27,12 @@ Starting values **(default)**, kept together in one constants file:
 
 | Constant | Value | Reason |
 | --- | --- | --- |
-| Fuse | 10 to 20 s | 40 players means 39 rounds. At about 18 s per round that is already around 12 minutes. |
-| Hold limit | 8 s per hold | Longer than a normal task and choice, so stalling is never the clever move. |
+| Fuse | 10 to 20 s | 40 players means 39 rounds. With overtime a modelled round is about 34 s, so a full game is about 24 minutes. |
+| Window | 7 s, Terms 9 s | Task and choice together, from when the task appears. Estimated, not yet measured with people. |
+| Shortest window | 4 s | Overtime shrinks the window to this. |
+| Overtime throws | 5 | Then the bomb sticks to whoever has it. |
+| Show limit | 3 s | How long a slow or silent phone may take to show the task. |
+| Throw grace | 0.5 s | For a throw that was in time but still on its way. |
 | Explosion pause | 3 s | Long enough for the room to react. |
 | Nickname | 1 to 12 characters | Must be readable on the projector with 40 players. |
 
@@ -36,13 +40,23 @@ A player who is disconnected cannot be targeted. They can reconnect to the same 
 
 If the fuse fires while the holder is the only player still connected, the holder wins **(default)**. Otherwise one of the last two could win by switching their phone off.
 
+### A fair chance
+
+Nobody explodes before a realistic chance to do the task and throw. The server decides all of it.
+
+- The holder's phone sends `shown` once the task is really drawn. The window counts from then. Without it, from the show limit. It is accepted once, from the current holder only, and never after the show limit, so it can only bring the end closer.
+- If the fuse ends inside the window, overtime starts: the bomb explodes when the window ends, unless it is thrown first.
+- Every catch in overtime, thrown or forced, gets a shorter window. The fifth holder is **stuck**: no task, no throw, and leaving does not help.
+- The hold limit is show limit + window + grace, so it can never cut a window short.
+- `windowMs`, `shownAt`, `overtime` and `blastAt` are as secret as the fuse. Snapshots only say `stuck`, and a death certificate may mention overtime once the round is over.
+
 ## Tasks for version 1
 
 - **Runaway button:** catch a Pass button that dodges the finger. It slips away two or three times, then tires out, so it is always catchable.
 - **Stroop trap:** a colour word printed in a different ink colour. Tap what the prompt asks for. Use colours that are distinguishable with common colour blindness.
 - **Terms and Conditions:** scroll through absurd terms to find a tiny "I agree" button. It may look tiny, but its touch area must still be usable.
 
-Every task shares one small interface (`seed` in, `onDone` out), so the holding screen does not know which task it is showing. Tasks are dealt at random by the server. A wrong move shakes the screen and restarts the task while the fuse keeps burning. It never eliminates a player by itself. The server only hears about the pass, so it trusts the phone that the task was done. Tasks must work one-handed on a 360 px wide phone.
+Every task shares one small interface (`seed` in, `onDone` out), so the holding screen does not know which task it is showing. Tasks are dealt at random by the server. A wrong move shakes the screen and restarts the task while the fuse keeps burning. It never eliminates a player by itself. The phone says when the task is done (`solved`), but that only changes the death certificate, so the server still trusts the phone. Tasks must work one-handed on a 360 px wide phone.
 
 ## Screens
 
@@ -124,12 +138,14 @@ Prefer platform features over new dependencies.
 - `holderId` is the sender, identified from the connection and never from the message body
 - `roundId` and `passSeq` match the message
 - the target is alive, connected and not the sender
+- the bomb is not stuck
 
 It sets the new holder and increments `passSeq` and `version`. A refused pass just sends that player the current state. Never read, check in code, then write unconditionally.
 
 **Stale timers are ignored.** SQS messages carry identifiers, and the handler applies them with a conditional write:
-- Fuse: `{ roomId, roundId }` explodes only if that round is still live. The victim is whoever the room item says is holding at that moment.
-- Hold limit: `{ roomId, roundId, passSeq }` moves the bomb only if that exact hold is still current.
+- Fuse: `{ roomId, roundId }` acts only if that round is still live and not yet in overtime. It explodes whoever the room item says is holding, or starts overtime if their window is still open.
+- Blast: `{ roomId, roundId, passSeq }` explodes only in overtime, if that exact hold is current and its window has ended.
+- Hold limit: `{ roomId, roundId, passSeq }` moves the bomb only if that exact hold is still current. In overtime it explodes instead.
 - Next round: `{ roomId, roundId }` starts a round only if that round has just exploded.
 - Big screen: `{ roomId, goneAt }` ends the game only if the screen has been away since exactly then.
 
@@ -141,7 +157,7 @@ A failed condition here is normal. Treat it as success so SQS does not retry.
 - Use batch size 1 and no batching window, so timers fire promptly.
 - **A timer can still go missing**, and a round without a fuse would never end. So the room also stores when it is due (`dueAt`, secret, never in a snapshot), and every keepalive runs `catchUp`, which does whatever is more than 1 second overdue.
 - **Our timers are a loop on purpose:** fuse, next round, fuse. Lambda stops such a chain after about 16 runs. That blocked the fuse of round 9 and froze a 40-bot game, with no error in our logs, only the `RecursiveInvocationsDropped` metric. We first blamed late delivery by AWS, which was wrong.
-- So `OnTimer`, and only that function, has `recursiveLoop: ALLOW`. Our own limits replace that protection: an old timer changes nothing and sends nothing, every game stops at `MAX_TIMERS` (1,000, a full game uses about 230), at most 20 `OnTimer` runs at once, messages expire after 5 minutes, and an alarm emails when there are over 1,000 runs in 5 minutes. Keep all of these if you touch the timers.
+- So `OnTimer`, and only that function, has `recursiveLoop: ALLOW`. Our own limits replace that protection: an old timer changes nothing and sends nothing, every game stops at `MAX_TIMERS` (1,000, a full game uses up to about 480 in a model), at most 20 `OnTimer` runs at once, messages expire after 5 minutes, and an alarm emails when there are over 1,000 runs in 5 minutes. Keep all of these if you touch the timers.
 - The alarm address is `ALARM_EMAIL` in `.env`, which git ignores. Deploying without it removes the email.
 - Expect zero dropped runs and zero "A timer was lost" lines in the log of a full game. `catchUp` is only the backup. The projector pings every 2 seconds during a game (without one, a playing host pings every 2 seconds and the others every 5), so a late fuse goes off within about 3 seconds.
 - Queue the timer *before* the state write that makes it valid. An orphan message is harmless, but a live round without a fuse is stuck forever.
@@ -178,7 +194,7 @@ A loud 1950s factory safety poster come to life. The visual reference is `design
 - **Type:** Archivo only, self-hosted. Headlines at weight 900 and width 62%, uppercase. Everything else, including names, in sentence case at normal or slightly narrow width.
 - **Shapes:** thick ink outlines, hard offset shadows with no blur, square corners, fine paper grain over everything.
 - **Art:** all drawn by us as SVG and CSS in one file. No stock art, icon sets or image generators.
-- **The bomb is a character** with five moods: smug, uneasy, worried, panicking, screaming. Mood follows **time since the round started, never time left**. The last mood must arrive before the shortest possible fuse ends, so it never means "about to blow". Keep the fuse drawn at a constant length for the same reason.
+- **The bomb is a character** with five moods: smug, uneasy, worried, panicking, screaming. Mood follows **time since the round started, never time left**. The last mood must arrive before the shortest possible fuse ends, so it never means "about to blow". After it, six danger steps (`DANGER_STARTS_MS`) swell the bomb and turn the plate mustard, also counted only from the start of the round. On the projector the bomb keeps its size, or it covers names. Keep the fuse drawn at a constant length for the same reason.
 - **At rest, the bomb stands just inside the plate next to the holder's ray**, so it never covers their name.
 - **The sunburst is the circle of players.** Each player is one ray with their name on it. A ray burns black when they are out and turns red when the bomb is coming to them.
 - **State is obvious at a glance.** The whole phone turns red when you get the bomb.
@@ -197,18 +213,27 @@ A loud 1950s factory safety poster come to life. The visual reference is `design
 
 ### Motion
 
-Motion explains the game: the bomb flies from one player to the next, then explodes. The holder's lob is always the same length and speed. The explosion shakes the screen, then a stamp marks the player out. Animate `transform` and `opacity` only and test on a mid-range Android phone. Respect `prefers-reduced-motion`. The bomb must not visibly speed up near the end, because that would leak the fuse.
+Motion explains the game: the bomb flies from one player to the next, then explodes. The holder's lob is always the same length and speed. The explosion shakes the screen, then a stamp marks the player out. Animate `transform` and `opacity` only and test on a mid-range Android phone. Respect `prefers-reduced-motion`. Nothing may speed up because the fuse is ending, only because the round has lasted long.
 
 ### Sound
 
 - Everything is generated in `web/src/sound.ts` with the Web Audio API. No audio files.
-- **Ticking follows the bomb's mood, so time since the round started, never time left.** It stays level from the last mood on, for the same reason as the face.
+- **Ticking follows the bomb's mood, so time since the round started, never time left.** After the last mood it keeps getting a little faster with the danger steps, which know nothing about the fuse.
 - The projector ticks and booms. A phone only ticks while it holds the bomb, and only booms when it is the one that blew up. Forty phones at once would be mush. Without a big screen, every player's device booms.
 - Browsers block sound until a tap. The first tap or key press anywhere turns it on; until then the projector shows a crossed-out speaker and phones say "Tap anywhere for sound". Never queue sounds while blocked.
 
 ### Host stats panel
 
 A small corner panel on the projector, closed by default: players connected, passes made (counted by the server, without forced moves) and the round trip to the server. It shows the same pings that catch late timers. Names on the rays keep clear of it.
+
+### Death certificates
+
+A stamped factory document for everyone who goes out, on the projector and on their own phone. Every line is in `shared/certificates.ts`, approved by the owner. Ask before adding or changing any.
+
+- **Tone:** a bored office processing yet another bomb death. Deadpan, specific, a bit brutal. No puns, exclamation marks or emoji, and no university or student jokes.
+- Mock what they did, never who they are. The Stroop lines never joke about seeing colours. Gender-neutral throughout.
+- The server picks the line (`certify` in `game.ts`), never the same one twice in a game. If they run out, only the facts are shown.
+- The explosion pause stays 3 seconds. The certificate stays on the plate for the first 1.8 seconds of the next round instead.
 
 ### Words
 
@@ -226,7 +251,7 @@ Short, dry and specific, in sentence case. Say what to do: "Pick your victim", n
 
 - Read this file first. If a request conflicts with it, say so.
 - Build in thin slices that can be played end to end, starting with join, pass and explode using plain screens.
-- Write tests first for the game rules, especially: pass by a non-holder, double pass, pass racing the fuse, stale or duplicate fuse, holder disconnect, hold limit, reconnect, and two players left.
+- Write tests first for the game rules, especially: pass by a non-holder, double pass, pass racing the fuse or the blast, the fair window, overtime, stale or duplicate fuse, holder disconnect, hold limit, reconnect, and two players left.
 - Look at every UI change in a browser at phone size and at 1920x1080 before calling it done.
 - Before class use, run a simulated game with 40 WebSocket clients.
 - Ask before deploying, or before creating or deleting AWS resources. Never commit credentials.

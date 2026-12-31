@@ -45,9 +45,12 @@ function addBot({ url, roomId, thinkMs = [2500, 6000], onState }: Options, names
     if (m.phase === 'over') return void setTimeout(() => socket.close(), 1000);
     if (m.phase !== 'live' || m.holderId !== me || m.passSeq === busyWith) return;
     busyWith = m.passSeq;
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'shown', roundId: m.roundId!, passSeq: m.passSeq } satisfies ClientMessage));
+    if (m.stuck) return;
     setTimeout(() => {
       const targets = latest!.players.filter(p => p.alive && p.connected && p.id !== me);
       const target = targets[Math.floor(Math.random() * targets.length)];
+      if (target) socket.send(JSON.stringify({ type: 'solved', roundId: m.roundId!, passSeq: m.passSeq } satisfies ClientMessage));
       if (target) send({ type: 'pass', roundId: m.roundId!, passSeq: m.passSeq, targetId: target.id });
     }, thinkMs[0] + Math.random() * (thinkMs[1] - thinkMs[0]));
   });

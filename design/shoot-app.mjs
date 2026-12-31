@@ -10,8 +10,9 @@ const root = fileURLToPath(new URL('../web', import.meta.url));
 const dir = fileURLToPath(new URL('./shots/app/', import.meta.url));
 mkdirSync(dir, { recursive: true });
 const NAMES = 'Bartholomew Mo WWWWWWWWWWWW Priya Christopher Zed Aaliyah Tom Maximiliano Ines Oluwaseun Kai Montgomerie Bea Alexandrina Raj Konstantinos Yu Persephone Al Guinevere Sam Wilhelmina Jo Evangeline Max Theodora Eli Balthazar Nia Cassiopeia Lee Fitzwilliam Uma Marguerite Dev Thaddeus Ana Ignatius Viv'.split(' ').map(n => n.slice(0, 12));
+const death = (id, over = {}) => ({ playerId: id, cause: 'terms', task: 'terms', heldMs: 9400, fromId: 'p2', move: 'pass', line: 'Extra seconds were supplied. They want them back.', ...over });
 const people = (n, out = []) => NAMES.slice(0, n).map((name, i) => ({ id: `p${i}`, name, alive: !out.includes(i), connected: i !== 9 }));
-const snap = (phase, players, over = {}) => ({ type: 'state', version: 1, roomId: 'KTMW', phase, players, roundId: 'r', passSeq: 4, passes: 131, holderId: null, move: 'pass', fromId: null, task: null, elapsedMs: 0, victimId: null, goneIds: [], winnerId: null, stopped: null, bigScreen: true, hostId: null, ...over });
+const snap = (phase, players, over = {}) => ({ type: 'state', version: 1, roomId: 'KTMW', phase, players, roundId: 'r', passSeq: 4, passes: 131, holderId: null, move: 'pass', fromId: null, task: null, stuck: false, elapsedMs: 0, victimId: null, goneIds: [], deaths: over.victimId || phase === 'live' ? [death(over.victimId ?? 'p3')] : [], winnerId: null, stopped: null, bigScreen: true, hostId: null, ...over });
 // The same moments when a player hosts and there is no big screen. p0 hosts.
 const party = state => ({ ...state, bigScreen: false, hostId: 'p0' });
 const some = [3, 7, 11, 12, 20, 21, 30, 33];
@@ -58,6 +59,8 @@ const scenes = {
   'host-out-wide': { state: snap('exploded', people(40, some), { victimId: 'p2' }) },
   'host-out-still': { state: snap('exploded', people(40, some), { victimId: 'p0' }), still: true },
   'host-winner': { state: snap('over', people(40, some), { winnerId: 'p0' }) },
+  'host-danger': { state: live(40, 12, 3, { elapsedMs: 40000 }) },
+  'host-stuck': { state: live(40, 2, 3, { elapsedMs: 40000, stuck: true, task: null }) },
   'host-stopped': { state: snap('over', people(40, some), { stopped: 'no-host' }) },
   'host-too-long': { state: snap('over', people(40, some), { stopped: 'too-long' }) },
   'host-winner-short': { state: snap('over', people(40, some), { winnerId: 'p1' }), stats: true },
@@ -74,7 +77,15 @@ const scenes = {
   'phone-out': { me: 0, state: snap('exploded', people(40, some), { victimId: 'p0' }) },
   'phone-other-out': { me: 1, state: snap('exploded', people(40, some), { victimId: 'p2' }) },
   'phone-spectate': { me: 3, state: live(40, 0, 1) },
+  'host-filing': { state: live(40, 0, null, { move: 'start', elapsedMs: 0 }), wait: 1000 },
+  'phone-out-later': { me: 0, state: snap('exploded', people(40, some), { victimId: 'p0', deaths: [death('p0', { cause: 'runaway', task: 'runaway', fromId: null, move: 'start', line: 'The button is fine. It has asked not to be named.' })] }) },
+  'phone-out-wide': { me: 2, state: live(40, 0, 1, { players: people(40, [2]), deaths: [death('p2', { cause: 'overtime', task: null, line: 'Should have died sooner. We apologise for the delay.' })] }) },
+  'phone-out-left': { me: 3, state: live(40, 0, 1, { deaths: [death('p3', { cause: 'left', task: null, heldMs: null, fromId: null, line: 'The explosion went ahead without {name}.' })] }) },
   'phone-win': { me: 1, state: snap('over', people(40, some), { winnerId: 'p1' }) },
+  'phone-danger': { me: 1, state: live(40, 2, 5, { elapsedMs: 40000 }) },
+  'phone-hold-danger': { me: 2, state: live(40, 2, 5, { elapsedMs: 40000 }) },
+  'phone-stuck': { me: 2, state: live(40, 2, 5, { elapsedMs: 40000, stuck: true, task: null }) },
+  'phone-stuck-other': { me: 1, state: live(40, 2, 5, { elapsedMs: 40000, stuck: true, task: null }) },
   'phone-stopped': { me: 3, state: snap('over', people(40, some), { stopped: 'no-host' }) },
   'phone-lose': { me: 3, state: snap('over', people(40, some), { winnerId: 'p2' }) },
   'phone-offline': { me: 2, state: live(40, 0, 2), drop: true },
@@ -148,9 +159,9 @@ for (const [sheet, size, w] of [['projector', 'projector', 760], ['host-on-phone
   const mine = shots.filter(s => s.endsWith(`-${size}`) && (size !== 'phone' || !/^host|^phone/.test(s) || s.startsWith('host') === (sheet === 'host-on-phone'))).sort();
   if (!mine.length) continue;
   const page = await browser.newPage({ viewport: { width: sheet === 'projector' ? 1560 : 1580, height: 100 } });
+  await page.route('**/shot/*', route => route.fulfill({ path: `${dir}${route.request().url().split('/').pop()}` }));
   await page.goto(`${url}/fonts/OFL.txt`);
-  const { readFileSync } = await import('node:fs');
-  await page.setContent(`<body style="margin:8px;display:flex;flex-wrap:wrap;gap:8px;font:14px sans-serif">${mine.map(s => `<figure style="margin:0;width:${w}px"><img width="${w}" src="data:image/png;base64,${readFileSync(`${dir}${s}.png`).toString('base64')}"><figcaption>${s}</figcaption></figure>`).join('')}`);
+  await page.setContent(`<body style="margin:8px;display:flex;flex-wrap:wrap;gap:8px;font:14px sans-serif">${mine.map(s => `<figure style="margin:0;width:${w}px"><img width="${w}" src="/shot/${s}.png"><figcaption>${s}</figcaption></figure>`).join('')}`);
   await page.screenshot({ path: `${dir}sheet-${sheet}.png`, fullPage: true });
 }
 await browser.close();

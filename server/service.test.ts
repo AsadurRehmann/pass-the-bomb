@@ -2,7 +2,7 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import type { ServerMessage, Snapshot } from '../shared/messages.ts';
 import { FUSE_MIN_S, MOOD_STARTS_MS } from '../shared/constants.ts';
-import { SETTINGS, type Timer } from './game.ts';
+import { SETTINGS, type Settings, type Timer } from './game.ts';
 import { createService, parse, type Outside, type Store } from './service.ts';
 import { dynamoStore } from './aws/dynamo-store.ts';
 import { memoryStore } from './memory-store.ts';
@@ -14,16 +14,19 @@ import { CreateTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 
 // A service with fake phones. Every store call takes a moment, so two messages
-// sent together really do overlap.
-function makeSetup(memory: Store = memoryStore(), lobbyPauseMs = 20) {
+// sent together really do overlap. With no lobby pause, nothing waits at all.
+// Most tests are not about the fair window, so by default there is none.
+const NO_WINDOW: Settings = { ...SETTINGS, windowMs: { runaway: 0, stroop: 0, terms: 0 }, minWindowMs: 0, showLimitMs: 0, throwGraceMs: 0 };
+
+function makeSetup(memory: Store = memoryStore(), lobbyPauseMs = 20, settings = NO_WINDOW) {
   const timers: Timer[] = [];
   const inbox = new Map<string, ServerMessage[]>();
   const dead = new Set<string>();
-  const store = { ...memory, async getRoom(id: string) { const r = await memory.getRoom(id); await new Promise(f => setTimeout(f, 1)); return r; } };
+  const store = { ...memory, async getRoom(id: string) { const r = await memory.getRoom(id); if (lobbyPauseMs) await new Promise(f => setTimeout(f, 1)); return r; } };
   const saveRoom = vi.spyOn(store, 'saveRoom');
   let n = 0;
   const outside: Outside = {
-    store, settings: SETTINGS, now: () => Date.now(), random: () => 0, newId: () => `id${++n}`,
+    store, settings, now: () => Date.now(), random: () => 0, newId: () => `id${++n}`,
     async schedule(t) { timers.push(t); },
     async send(c, m) { if (dead.has(c)) return false; inbox.set(c, [...(inbox.get(c) ?? []), m]); return true; },
     async close() {},
@@ -169,29 +172,35 @@ describe('connections', () => {
     ['every fuse', (x: Timer) => x.type === 'fuse'],
     ['every next round', (x: Timer) => x.type === 'next'],
     ['every hold', (x: Timer) => x.type === 'hold'],
+    ['every blast', (x: Timer) => x.type === 'blast'],
     ['all of them', () => true],
     ['the 17th in a row, like AWS did', (_: Timer, n: number) => n % 17 === 16],
   ])('with timers missing: %s', (_, missing) => {
     it.each([['the big screen', ['host']], ['only phones', ['p0', 'p1', 'p2', 'p3', 'p4', 'p5']]])('%s pinging is enough to finish the game', async (_, pinging) => {
-      const t = makeSetup(undefined, 0);
+      const t = makeSetup(undefined, 0, SETTINGS);
       await t.startGame('p0', 'p1', 'p2', 'p3', 'p4', 'p5');
       const clock = vi.spyOn(Date, 'now');
       const began = Date.now();
-      let now = began, n = 0, roundId = t.state().roundId, roundAt = now, longest = 0;
+      let now = began, n = 0, roundId = t.state().roundId, roundAt = now, longest = 0, seen = -1, caughtAt = now;
       const due: { at: number; timer: Timer }[] = [];
       const collect = () => { for (const timer of t.timers.splice(0)) if (!missing(timer, n++)) due.push({ at: now + timer.delayMs, timer }); };
       collect();
       while (t.state().phase !== 'over' && now < began + 600_000) {
         clock.mockReturnValue((now += 1000));
         for (const x of due.filter(d => d.at <= now)) { due.splice(due.indexOf(x), 1); await t.service.onTimer(x.timer); collect(); }
+        // Every holder's phone shows the task, and throws while it can.
+        const s = t.state();
+        if (s.phase === 'live' && s.passSeq !== seen) { seen = s.passSeq; caughtAt = now; await t.say(t.nameOf(s.holderId)!, { type: 'shown', roundId: s.roundId, passSeq: s.passSeq }); collect(); }
+        else if (s.phase === 'live' && now - caughtAt >= 3000 && !s.stuck) { const to = s.players.find(p => p.alive && p.id !== s.holderId)!; await t.say(t.nameOf(s.holderId)!, { type: 'pass', roundId: s.roundId, passSeq: s.passSeq, targetId: to.id }); collect(); }
         if ((now - began) % 2000 < 1000) { for (const c of pinging) await t.say(c, { type: 'ping' }); collect(); }
         if (t.state().roundId !== roundId) { longest = Math.max(longest, now - roundAt); roundId = t.state().roundId; roundAt = now; }
       }
       clock.mockRestore();
       expect(t.state().phase).toBe('over');
       expect(t.state().winnerId).not.toBeNull();
-      // Longest fuse and pause, each caught 1 second late by a ping within 2 more.
-      expect(longest).toBeLessThanOrEqual(20_000 + 3_000 + 2 * 3_000);
+      // Longest fuse, five more throws of 4 seconds, the stuck bomb and the pause,
+      // each caught 1 second late by a ping within 2 more.
+      expect(longest).toBeLessThanOrEqual(20_000 + 6 * 4_000 + 8_000 + 3_000 + 4 * 3_000);
     });
   });
 
@@ -206,6 +215,34 @@ describe('connections', () => {
     expect({ timers: t.timers.length, saves: t.saveRoom.mock.calls.length, sent: t.sent() }).toEqual(before);
   });
 
+  it('takes the word of the holder only, and tells nobody', async () => {
+    const t = makeSetup(undefined, 20, SETTINGS);
+    await t.startGame('Ann', 'Bob', 'Cat');
+    const { roundId, passSeq } = t.state(), before = t.sent();
+    const holds = t.nameOf(t.state().holderId)!, other = ['Ann', 'Bob', 'Cat'].find(n => n !== holds)!;
+    await t.say(other, { type: 'shown', roundId, passSeq });
+    expect((await t.store.getRoom(t.state().roomId))!.shownAt).toBeNull();
+    await t.say(holds, { type: 'shown', roundId, passSeq });
+    expect((await t.store.getRoom(t.state().roomId))!.shownAt).not.toBeNull();
+    await t.say(other, { type: 'solved', roundId, passSeq });
+    expect((await t.store.getRoom(t.state().roomId))!.solved).toBe(false);
+    await t.say(holds, { type: 'solved', roundId, passSeq });
+    expect((await t.store.getRoom(t.state().roomId))!.solved).toBe(true);
+    expect(t.sent()).toBe(before);
+  });
+
+  it('settles a last-moment throw and the blast one way or the other', async () => {
+    const t = makeSetup();
+    await t.startGame('Ann', 'Bob', 'Cat');
+    const { roundId, passSeq, roomId } = t.state();
+    const room = (await t.store.getRoom(roomId))!;
+    await t.store.saveRoom({ ...room, overtime: 0, blastAt: 0, version: room.version + 1 }, room.version);
+    const blast = { type: 'blast', roomId, roundId: roundId!, passSeq, delayMs: 0 } as const;
+    await Promise.all([t.service.onTimer(blast), t.say('Ann', { type: 'pass', roundId, passSeq, targetId: t.idOf('Bob') }), t.service.onTimer(blast)]);
+    const after = t.state();
+    expect(after.phase === 'exploded' ? t.nameOf(after.victimId) === 'Ann' : t.nameOf(after.holderId) === 'Bob').toBe(true);
+  });
+
   it('tells the players when the big screen has gone for good', async () => {
     const t = makeSetup();
     await t.startGame('Ann', 'Bob', 'Cat');
@@ -216,7 +253,7 @@ describe('connections', () => {
   });
 
   it('drops messages with the wrong shape', () => {
-    for (const bad of ['', 'null', '[]', '{"type":"pass"}', '{"type":"join","roomId":1,"name":"x"}', '{"type":"boom"}', 'x'.repeat(2000)]) expect(parse(bad)).toBeNull();
+    for (const bad of ['', 'null', '[]', '{"type":"pass"}', '{"type":"shown"}', '{"type":"solved","roundId":"r"}', '{"type":"join","roomId":1,"name":"x"}', '{"type":"boom"}', 'x'.repeat(2000)]) expect(parse(bad)).toBeNull();
   });
 });
 
@@ -399,7 +436,7 @@ describe('over real sockets', () => {
   afterEach(() => stop());
 
   it('40 bots play a whole game to one winner', async () => {
-    const server = await startWsServer({ settings: { fuseMinS: 0.06, fuseMaxS: 0.06, holdLimitMs: 25, explosionPauseMs: 10 } });
+    const server = await startWsServer({ settings: { fuseMinS: 0.06, fuseMaxS: 0.06, windowMs: { runaway: 40, stroop: 40, terms: 40 }, minWindowMs: 20, overtimeThrows: 5, showLimitMs: 15, throwGraceMs: 0, explosionPauseMs: 10, timerStepMs: 1 } });
     stop = server.stop;
     const host = new WebSocket(server.url);
     const result = await new Promise<Snapshot>((resolve, reject) => {

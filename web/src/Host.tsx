@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CREAM, INK, MUSTARD, RED } from './art.ts';
 import { AfterBlast, Explosion, whyStopped, Winner } from './endings.tsx';
+import { Certificate } from './Certificate.tsx';
 import { forgetHostRoom, useGame, type Seen } from './net.ts';
 import { Lobby } from './Lobby.tsx';
 import { Stats, statsSize } from './Stats.tsx';
 import { useTicking } from './sound.ts';
-import { aliveCount, Bomb, Fit, letters, nameOf, Reconnecting, reducedMotion, useMood, useSize } from './parts.tsx';
+import { aliveCount, Bomb, Fit, letters, nameOf, Reconnecting, reducedMotion, useDanger, useMood, useSize } from './parts.tsx';
 
 const FLIGHT_MS = 800;
+const FILED_MS = 1800; // how long the last certificate stays up in the next round
 
 export function Host() {
   const [stats, setStats] = useState(false);
@@ -23,7 +25,7 @@ export function Host() {
     <>
       {state.phase === 'lobby' && <Lobby state={state} onStart={() => send({ type: 'start' })} />}
       {state.phase === 'live' && <Floor state={state} stats={stats} />}
-      {state.phase === 'exploded' && <Explosion key={state.roundId} loud name={nameOf(state, state.victimId)} verb="is out" note={<AfterBlast state={state} />} />}
+      {state.phase === 'exploded' && <Explosion key={state.roundId} state={state} loud name={nameOf(state, state.victimId)} verb="is out" note={<AfterBlast state={state} />} />}
       {state.phase === 'over' && (
         <Winner name={nameOf(state, state.winnerId) || 'Nobody'} verb="wins" note={state.winnerId ? 'Employee of the month. Still has both hands.' : whyStopped(state, true) ?? 'Everyone left the building.'}>
           <button className="press" onClick={() => { forgetHostRoom(); location.reload(); }}>Open a new room</button>
@@ -39,8 +41,8 @@ export function Host() {
 // its player is out, and turns red when the bomb is theirs.
 function Floor({ state, stats }: { state: Seen; stats: boolean }) {
   const { W, H, tall } = useSize();
-  const mood = useMood(state);
-  useTicking(true, mood);
+  const mood = useMood(state), danger = useDanger(state);
+  useTicking(true, mood, danger);
   const { players, holderId, fromId } = state;
   const n = players.length, cx = W / 2, cy = H / 2;
 
@@ -105,6 +107,10 @@ function Floor({ state, stats }: { state: Seen; stats: boolean }) {
     const dx = Math.cos(turn) * line * 3.4, dy = Math.sin(turn) * line * 3.4, mid = lob(t);
     return { d: `M${mid.x - dx} ${mid.y - dy}L${mid.x + dx} ${mid.y + dy}`, delay: (t + 0.06) * FLIGHT_MS };
   });
+  // Three seconds of explosion is short for reading, and a longer one would slow
+  // the game. So the certificate stays on the plate while the next round begins.
+  const [filing, setFiling] = useState(() => (state.elapsedMs < 1000 && state.deaths.at(-1)) || null);
+  useEffect(() => { const timer = setTimeout(() => setFiling(null), FILED_MS); return () => clearTimeout(timer); }, []);
   const corner = statsSize(stats, H, tall);
   const call = `${nameOf(state, holderId)}${flying ? ',' : ''}`;
   return (
@@ -129,14 +135,15 @@ function Floor({ state, stats }: { state: Seen; stats: boolean }) {
           );
         })}
         <ellipse cx={cx + line * 2.6} cy={cy + line * 2.6} rx={geo.rx} ry={geo.ry} fill={INK} stroke={INK} strokeWidth={line * 2.2} />
-        <ellipse cx={cx} cy={cy} rx={geo.rx} ry={geo.ry} fill={CREAM} stroke={INK} strokeWidth={line * 2.2} />
+        <ellipse cx={cx} cy={cy} rx={geo.rx} ry={geo.ry} fill={danger < 3 ? CREAM : MUSTARD} stroke={INK} strokeWidth={line * 2.2} />
         <g key={state.passSeq} className={flying ? 'trail' : 'trail landed'} stroke={INK} strokeWidth={line * 2.4}>{dashes.map(({ d, delay }) => <path key={d} d={d} style={{ animationDelay: `${delay}ms` }} />)}</g>
       </svg>
       <div className="middle" role="status" style={tall ? { top: b.y < cy - 1 ? '62%' : '37%' } : undefined}>
-        <div className="call-box"><Fit className="shout cut r call" max={tall ? 50 : H * 0.12}><span>{call}</span> <span>{flying ? 'catch' : 'has it'}</span></Fit></div>
-        <p className="shout left">{state.move === 'forced' && fromId ? `${nameOf(state, fromId)} was too slow` : `${aliveCount(state)} left`}</p>
+        <div className="call-box"><Fit className="shout cut r call" max={tall ? 50 : H * 0.12}><span>{call}</span> <span>{flying ? 'catch' : state.stuck ? 'is stuck' : 'has it'}</span></Fit></div>
+        <p className="shout left">{state.stuck && !flying ? 'No more throws' : state.move === 'forced' && fromId ? `${nameOf(state, fromId)} was too slow` : `${aliveCount(state)} left`}</p>
       </div>
-      <div className="flying" ref={bombRef}>{flying ? <Bomb mood={mood} pose="fly" /> : <Bomb mood={mood} />}</div>
+      {filing && <Certificate state={state} death={filing} className="filing" />}
+      <div className="flying" ref={bombRef}>{flying ? <Bomb mood={mood} danger={danger} pose="fly" /> : <Bomb mood={mood} danger={danger} />}</div>
     </main>
   );
 }
